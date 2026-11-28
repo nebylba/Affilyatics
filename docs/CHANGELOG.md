@@ -8,6 +8,7 @@ Newest first. Dates are when the change was made.
 - **5.2.0, first-time loading screen**: after sign-in, a progress screen (finding your stores, exploring your countries, gathering your numbers, discovering what sells, looking back 90 days, polishing your dashboard) stays until everything is in, so the dashboard never opens half filled. If nothing can be read, or progress stops for 45 seconds, it offers "Try again" and "Open the dashboard anyway". Existing users do not see it. A first load that is interrupted, or a plan that changes during it, is loaded again.
 - **5.2.0, French, German and Spanish dashboard**: Settings > Language (also on the sign-in screen): Automatic (the browser's language), English, Français, Deutsch, Español. Dates and numbers follow the language; desktop alerts are translated too. Texts are in `lang-strings.js` (applied by `i18n.js`); anything without a translation stays in English. Store names, tracking IDs and product names are never changed.
 - **5.2.0, one loading screen after signing in**: the first load now waits for the server to say which plan the account has. Before, it started as Free and ran again when Pro arrived, so the screen played twice.
+- **5.2.0, summary says what it is for**: the summary in all four languages now starts with Amazon Associates (Amazon Partenaires, PartnerNet, Afiliados). The name is unchanged: Amazon's trademark guidelines bar its marks in software names.
 - **5.2.0, chart**: the left axis widens to fit longer amounts.
 
 ## 2026-11-28 (5.1.4)
