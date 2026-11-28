@@ -102,6 +102,20 @@ const REQ = { period: 'month', locales: ['US', 'GB', 'DE'], dims: ['day', 'conne
     await w.load({ ...REQ });
     check('existing user: marked done at once, no progress screen', w.store.firstLoad?.existing === true && !w.history.some((s) => s.first));
   }
+  // 6. the real sign-in order: the account is stored first, the plan answers a moment later, the dashboard asks for data in between
+  {
+    const w = makeWorld();
+    w.store.license = { account: w.license('pro').account };           // signed in, plan not known yet
+    let asked = 0;
+    vm.runInContext('licenseSyncRoute', w.ctx);                         // the real function the stub replaces
+    w.ctx.licenseSyncRoute = async () => { asked++; await new Promise((r) => setTimeout(r, 60)); w.store.license = w.license('pro'); return { ok: true, plan: 'pro' }; };
+    const signIn = vm.runInContext("licenseSync('status')", w.ctx);     // what signing in does right after storing the account
+    await Promise.all([signIn, w.load({ ...REQ, force: true })]);
+    const runs = w.history.reduce((n, s, i, a) => n + (s.first && s.first.stage === 'stores' && (!i || !a[i - 1].first || a[i - 1].first.stage !== 'stores') ? 1 : 0), 0);
+    check('signing in with a Pro plan shows the loading screen once', runs === 1, `(started ${runs}x)`);
+    check('and it loads as Pro from the start', w.history.filter((s) => s.first && s.first.stage !== 'stores').every((s) => s.first.pro) && !!w.store.firstLoad);
+    check('the plan is not asked twice', asked === 1, `(asked ${asked}x)`);
+  }
   console.log(failures ? `${failures} FAILED` : 'all passed');
   process.exit(failures ? 1 : 0);
 })();

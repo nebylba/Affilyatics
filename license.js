@@ -170,7 +170,13 @@ async function ensurePush() {
 
 // ---- plan: 'status' | 'trial' | 'redeem' ----------------------------------------------------------------
 // Returns { ok, error?, plan }. A refused or expired account token signs the browser out (the dashboard shows the sign-in screen).
-async function licenseSync(route, extra = {}) {
+let planFetch = null;                  // the 'status' question now in flight, so the first load can wait for its answer
+function licenseSync(route, extra = {}) {
+  const run = licenseSyncRoute(route, extra);
+  if (route === 'status') { planFetch = run; const clear = () => { if (planFetch === run) planFetch = null; }; run.then(clear, clear); }
+  return run;
+}
+async function licenseSyncRoute(route, extra) {
   const installId = await ensureInstallId();
   let lic = await getLicense();
   if (!accountOk(lic)) return { ok: false, error: 'unauthorized', plan: 'free' };

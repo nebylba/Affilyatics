@@ -786,13 +786,20 @@ async function needsFirstLoad() {
 }
 async function load(req) {
   if (firstRunning) return;                                  // the first load is running: let it finish
-  const lic = await getLicense();
+  let lic = await getLicense();
   if (!accountOk(lic) || !(await needsFirstLoad())) return runLoad(req, null);
   if (firstRunning) return;
   firstRunning = true;
   let again = false;
   try {
     await chrome.storage.local.set({ firstPending: true });
+    // Right after signing in, the account is stored a moment before the server has said which plan it has. Wait for that
+    // answer: loading as Free and then again as Pro showed the whole loading screen twice. (No answer: carry on as stored.)
+    if (!lic.ent) {
+      try { await (planFetch || licenseSync('status')); } catch (_) { /* the usual checks will ask again */ }
+      lic = await getLicense();
+      if (!accountOk(lic)) return runLoad(req, null);          // the account was refused: back to the sign-in screen
+    }
     const plan = planOf(lic);
     const first = { stage: 'stores', pro: plan === 'pro', stores: 0, countries: 0, sites: null, stages: {}, loc: null, at: Date.now(), startedAt: Date.now() };
     const dims = plan === 'pro' ? ['day', 'connections', 'rewards', 'tag', 'cat', 'product'] : ['day', 'connections', 'rewards', 'tag'];
