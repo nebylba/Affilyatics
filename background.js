@@ -16,7 +16,7 @@
 //   * quiet countries (no traffic) and slow data (Creator Connections, Creator Rewards) are checked rarely
 //   * the popup shows cached data immediately; this worker pre-warms the cache on browser start
 
-importScripts('shared.js', 'plan.js', 'license.js');
+importScripts('shared.js', 'plan.js', 'license.js', 'lang-strings.js', 'i18n.js');
 
 const isPro = async () => planOf(await getLicense()) === 'pro';
 const REFRESH_MINUTES = 5;     // how often the alarm wakes the worker (cheap: only due entries are fetched)
@@ -214,7 +214,7 @@ function parseSwitcher(html) {
 // Country sites: the list is re-read, and every country where the user had no account is checked again, at least every
 // SITES_MIN minutes (a new country, or a new account); Refresh checks again if the last check is older than 10 minutes.
 // A site is only ever reported as "signed out" if it worked before: for the others, silence (most users have no account there).
-async function discoverAll(settings, req, pro = true) {
+async function discoverAll(settings, req, pro = true, onProgress = null) {
   const st = await chrome.storage.local.get(['accounts', 'accountsAt', 'accountsSiteErrors', 'countrySites', 'sitesProbed']);
   const cachedErr = st.accountsSiteErrors || {};
   const probed = { ...(st.sitesProbed || {}) };
@@ -226,12 +226,13 @@ async function discoverAll(settings, req, pro = true) {
   const stale = (c) => { const p = probed[c]; return !p || p.ok || now - p.at > SITES_MIN * 60000 || (req.force && now - p.at > 10 * 60000); };
   const listOld = !known || now - (known.at || 0) > SITES_MIN * 60000;
   const probeDue = pro && (listOld || Object.keys(known.sites || {}).some((c) => c !== 'US' && !probed[c]) || (req.force && Object.keys(probed).some(stale)));
-  if (st.accounts && st.accounts.length && age < maxAge && !retryFailed && !probeDue) return { accounts: st.accounts, siteErrors: cachedErr };
+  if (st.accounts && st.accounts.length && age < maxAge && !retryFailed && !probeDue) return { accounts: normalizeAccounts(st.accounts), siteErrors: cachedErr };
 
   const first = await ctxFor(null, BASE, { fresh: true });
   // US site: every country EXCEPT those that only exist on their own site (they would show a different, wrong view).
   const accounts = discover(first.html, first.ps).map((a) => ({ ...a, base: BASE, locales: a.locales.filter((l) => !SEPARATE_SITES[l]) }));
   const siteErrors = {};
+  if (onProgress) await onProgress({ stores: accounts.length });
   if (pro) {
     const sw = parseSwitcher(first.html);
     const countrySites = Object.keys(sw.sites).length
@@ -240,11 +241,14 @@ async function discoverAll(settings, req, pro = true) {
     const codes = Object.keys(countrySites.sites).filter((c) => c !== 'US');
     const todo = codes.filter(stale);
     const results = {};
-    let next = 0;
+    let next = 0, checked = 0;
+    if (onProgress) await onProgress({ sites: [0, todo.length] });
     await Promise.all(Array.from({ length: Math.min(4, todo.length) }, async () => {
       while (next < todo.length) {
         const code = todo[next++];
         try { results[code] = { v: await ctxFor(null, countrySites.sites[code], { fresh: true }) }; } catch (e) { results[code] = { e }; }
+        checked++;
+        if (onProgress) await onProgress({ sites: [checked, todo.length] });
       }
     }));
     const prevOn = (base) => (st.accounts || []).filter((a) => a.base === base);
@@ -268,8 +272,9 @@ async function discoverAll(settings, req, pro = true) {
     await chrome.storage.local.set({ countrySites, sitesProbed: probed });
     await applyHeaderRules();
   }
-  await chrome.storage.local.set({ accounts, accountsAt: now, accountsSiteErrors: siteErrors });
-  return { accounts, siteErrors };
+  const fixed = normalizeAccounts(accounts);
+  await chrome.storage.local.set({ accounts: fixed, accountsAt: now, accountsSiteErrors: siteErrors });
+  return { accounts: fixed, siteErrors };
 }
 
 // ---- reporting ----------------------------------------------------------------------------
@@ -731,8 +736,9 @@ async function persistNotify() {
   await chrome.storage.local.set({ notif: { items, readAt: (notif && notif.readAt) || 0 } });
   if (notifyConf.desktop && await canDesktop()) {
     const icon = chrome.runtime.getURL('icons/icon128.png');
-    if (ev.length <= 3) for (const e of ev) chrome.notifications.create(e.url ? `open:${encodeURIComponent(e.url)}:${e.id}` : e.id, { type: 'basic', iconUrl: icon, title: e.title, message: e.body, priority: 1 });
-    else chrome.notifications.create(`sum-${Date.now()}`, { type: 'basic', iconUrl: icon, title: `Affilyatics: ${ev.length} new events`, message: ev.slice(0, 3).map((e) => e.title).join('\n'), priority: 1 });
+    setLang(((await chrome.storage.local.get('settings')).settings || {}).lang);
+    if (ev.length <= 3) for (const e of ev) chrome.notifications.create(e.url ? `open:${encodeURIComponent(e.url)}:${e.id}` : e.id, { type: 'basic', iconUrl: icon, title: tr(e.title), message: tr(e.body), priority: 1 });
+    else chrome.notifications.create(`sum-${Date.now()}`, { type: 'basic', iconUrl: icon, title: tr(`Affilyatics: ${ev.length} new events`), message: ev.slice(0, 3).map((e) => tr(e.title)).join('\n'), priority: 1 });
   }
 }
 
@@ -763,13 +769,54 @@ async function runFetch(t, range) {
   }
 }
 
+// ---- the very first load ---------------------------------------------------------------------------
+// The first time, the dashboard stays behind a progress screen until EVERYTHING is in: stores, country sites, the numbers,
+// the tracking-ID / category / product tables and the 90 days behind "pending shipments". So nothing appears piece by piece.
+// While it runs, no other load may supersede it. `firstLoad` in storage = it has been done.
+let firstRunning = false;
+const FIRST_STAGE = (t) => (t.pending ? 'history' : (t.dim === 'tag' || t.dim === 'cat' || t.dim === 'product') ? 'sales' : 'numbers');
+const FIRST_ORDER = { numbers: 0, sales: 1, history: 2 };
+async function needsFirstLoad() {
+  const st = await chrome.storage.local.get(['firstLoad', 'firstPending', 'cache', 'status']);
+  if (st.firstLoad) return false;
+  if (st.firstPending) return true;                          // started and not finished: its own half-loaded data does not count
+  // someone who updates from an earlier version already has data on screen: no progress screen for them
+  if (st.status && st.status.checkedAt && Object.keys(st.cache || {}).length) { await chrome.storage.local.set({ firstLoad: { at: st.status.checkedAt, existing: true } }); return false; }
+  return true;
+}
 async function load(req) {
+  if (firstRunning) return;                                  // the first load is running: let it finish
+  const lic = await getLicense();
+  if (!accountOk(lic) || !(await needsFirstLoad())) return runLoad(req, null);
+  if (firstRunning) return;
+  firstRunning = true;
+  let again = false;
+  try {
+    await chrome.storage.local.set({ firstPending: true });
+    const plan = planOf(lic);
+    const first = { stage: 'stores', pro: plan === 'pro', stores: 0, countries: 0, sites: null, stages: {}, loc: null, at: Date.now(), startedAt: Date.now() };
+    const dims = plan === 'pro' ? ['day', 'connections', 'rewards', 'tag', 'cat', 'product'] : ['day', 'connections', 'rewards', 'tag'];
+    const ok = await runLoad({ ...req, force: false, dims: [...new Set([...(req.dims || []), ...dims])] }, first);
+    const planNow = planOf(await getLicense());
+    if (ok && planNow !== plan) again = true;                // the trial or a purchase arrived while we were loading
+    else if (ok) { await chrome.storage.local.set({ firstLoad: { at: Date.now() }, firstPending: false }); await setStatus({ first: null }); }
+  } finally { firstRunning = false; }
+  if (again) return load(req);
+}
+
+// -> true when the load ran to the end, false when it stopped (signed out, error, replaced by a newer load)
+async function runLoad(req, first) {
   const my = ++gen;
+  const report = async (patch) => {                          // progress of the first load, shown on its screen
+    if (!first) return;
+    Object.assign(first, patch, { at: Date.now() });
+    await setStatus({ first: { ...first } });
+  };
   const st = await chrome.storage.local.get(['settings', 'cache']);
   const settings = { ...DEFAULTS, ...(st.settings || {}) };
   const cache = st.cache || {};
   const lic0 = await getLicense();
-  if (!accountOk(lic0)) { await setStatus({ loading: false, needsSignIn: true }); return; }          // signing in is mandatory, Free included
+  if (!accountOk(lic0)) { await setStatus({ loading: false, needsSignIn: true }); return false; }          // signing in is mandatory, Free included
   const pro = planOf(lic0) === 'pro';
   DUE_MIN = FEATURES[pro ? 'pro' : 'free'].autoRefreshMin - 0.5;
   notifyConf = { ...NOTIFY_DEFAULT, ...(settings.notify || {}) };
@@ -783,10 +830,10 @@ async function load(req) {
   const weekAgo = Date.now() - 7 * 86400000;
   for (const k of Object.keys(cache)) if (cache[k].at < weekAgo) delete cache[k];
 
-  await setStatus({ loading: true, done: 0, total: 0, errors: [], error: null, startedAt: Date.now() });
+  await setStatus({ loading: true, done: 0, total: 0, errors: [], error: null, startedAt: Date.now(), signedOut: false, first: first ? { ...first } : null });
   refreshRates();
   try {
-    const { accounts, siteErrors } = await discoverAll(settings, req, pro);
+    const { accounts, siteErrors } = await discoverAll(settings, req, pro, first ? (p) => report(p.sites ? { stage: 'sites', sites: p.sites } : { stores: p.stores }) : null);
     await chrome.storage.local.set({ accounts });
     await setStatus({ siteErrors: { ...siteErrors } });
     const siteBase = (loc) => accounts.find((a) => a.base !== BASE && (a.locales || []).includes(loc))?.base || allSites()[loc];
@@ -802,9 +849,10 @@ async function load(req) {
         settings.countries = [...settings.countries, ...extra];
         const cur = (await chrome.storage.local.get('settings')).settings || {};
         await chrome.storage.local.set({ settings: { ...cur, countries: settings.countries } });   // the dashboard picks this up and asks for the new countries
+        if (first) req.locales = [...new Set([...(req.locales || []), ...extra])];                    // the first load fetches them in the same pass
       }
     }
-    if (my !== gen) return;
+    if (my !== gen) return false;
     const freeStore = (accounts.find((a) => a.base === BASE) || {}).id;          // Free: ONE store, the main one (the first Amazon lists on the main Associates site)
     const accts = accounts.filter((a) => (pro || a.id === freeStore) && (!settings.accounts || settings.accounts.includes(a.id)) && (!req.accounts || req.accounts.includes(a.id)));   // Free: the main Associates site only   // req.accounts: the dashboard is looking at one store only
 
@@ -846,12 +894,21 @@ async function load(req) {
     if (derivedAny) await chrome.storage.local.set({ cache });
     const prio = (t) => (t.pending ? BACKGROUND_FROM : PRIORITY[t.dim]);
     tasks.sort((a, b) => prio(a) - prio(b)); // stable: country order is kept inside each group
+    if (first) {
+      tasks.sort((a, b) => FIRST_ORDER[FIRST_STAGE(a)] - FIRST_ORDER[FIRST_STAGE(b)] || prio(a) - prio(b));
+      const stages = {};
+      for (const t of tasks) (stages[FIRST_STAGE(t)] ||= [0, 0])[1]++;
+      const mine = accts.filter((a) => req.locales.some((l) => a.locales.includes(l)));
+      await report({ stage: 'numbers', stages, stores: mine.length, countries: new Set(mine.flatMap((a) => a.locales.filter((l) => req.locales.includes(l)))).size });
+    }
     // Slow-changing "background" work (Creator Connections) must not hold up the progress bar:
-    // the dashboard counts as loaded once everything else is in.
-    const fgCount = tasks.filter((t) => prio(t) < BACKGROUND_FROM).length;
+    // the dashboard counts as loaded once everything else is in. (The first load counts everything.)
+    const fg = (t) => !!first || prio(t) < BACKGROUND_FROM;
+    const fgCount = tasks.filter(fg).length;
     await setStatus({ total: fgCount });
 
     const errors = [], deadBases = new Set();
+    let daysIn = 0;
     const newSiteErrors = { ...siteErrors };
     let done = 0, fetched = 0, settled = fgCount === 0;
     const settle = async () => {
@@ -885,6 +942,7 @@ async function load(req) {
           entry.active = hasActivity(res.rows);
         }
         cache[t.key] = entry;
+        if (t.dim === 'day' && !t.pending) daysIn++;
         await chrome.storage.local.set({ cache });
       } catch (e) {
         if (e instanceof AuthError) {
@@ -895,7 +953,8 @@ async function load(req) {
           await authAlert(`site:${t.loc}`, `Signed out of ${new URL(t.base).host}`, `${LOCALES[t.loc].label} data is paused. Sign in at ${new URL(t.base).host} to resume.`, t.base);
         } else errors.push(e.message);
       }
-      if (prio(t) < BACKGROUND_FROM) { done++; await setStatus({ done, errors: errors.slice(0, 5) }); if (done >= fgCount) await settle(); }
+      if (first && my === gen) { const k = FIRST_STAGE(t); first.stages[k][0]++; await report({ stage: k, loc: t.loc }); }
+      if (fg(t)) { done++; await setStatus({ done, errors: errors.slice(0, 5) }); if (done >= fgCount && !first) await settle(); }
     };
 
     // Two lanes. API requests (rate-limited by Amazon) run strictly one after another; HTML pages
@@ -907,17 +966,20 @@ async function load(req) {
       Promise.all(rewardTasks.map((t) => (my === gen ? execTask(t) : null))),
       (async () => { for (const t of apiTasks) { if (my !== gen) return; await execTask(t); } })()
     ]);
-    if (my === gen) {
-      settled = false; // finalize once more so `updatedAt`/badge also reflect the background tail
-      await setStatus({ loading: false, signedOut: false, ...(fetched ? { updatedAt: Date.now() } : {}), checkedAt: Date.now() });
-      await authClear('main');
-      await updateBadge();
-    }
+    if (my !== gen) return false;
+    if (first && !daysIn && errors.length && tasks.some((t) => t.dim === 'day' && !t.pending)) throw new Error(errors[0]);   // no numbers at all: not "loaded"
+    await report({ stage: 'done' });
+    settled = false; // finalize once more so `updatedAt`/badge also reflect the background tail
+    await setStatus({ loading: false, signedOut: false, ...(fetched ? { updatedAt: Date.now() } : {}), checkedAt: Date.now() });
+    await authClear('main');
+    await updateBadge();
+    return true;
   } catch (e) {
-    if (my !== gen) return;
+    if (my !== gen) return false;
     const out = e instanceof AuthError;
-    await setStatus({ loading: false, signedOut: out, error: out ? null : e.message });
+    await setStatus({ loading: false, signedOut: out, error: out ? null : e.message, first: first && !out ? { ...first, stage: 'error', message: e.message, at: Date.now() } : null });
     if (out) await authAlert('main', 'Signed out of Amazon Associates', 'Sign in at affiliate-program.amazon.com to resume updates. Data and alerts are paused until then.', BASE + '/home');
+    return false;
   }
 }
 
@@ -941,7 +1003,7 @@ updateBadge(); // restore the badge whenever the worker starts
 // so opening the dashboard almost never starts cold.
 async function prewarm() {
   const { status, settings } = await chrome.storage.local.get(['status', 'settings']);
-  if (status?.loading && Date.now() - (status.startedAt || 0) < 120000) return; // don't interrupt a popup-driven load
+  if (firstRunning || (status?.loading && Date.now() - (status.startedAt || 0) < 120000)) return; // don't interrupt a popup-driven load
   const s = { ...DEFAULTS, ...(settings || {}) };
   const p = s.period === 'custom' ? 'month' : s.period;
   await load({ period: p, locales: s.countries, dims: ['day', 'connections', 'rewards'], force: false });

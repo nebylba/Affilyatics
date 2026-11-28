@@ -2,6 +2,13 @@
 
 Newest first. Dates are when the change was made.
 
+## 2026-11-28 (5.2.0)
+
+- **5.2.0, fix: onsite store counted several times.** Amazon's Onsite store (id starting with `onamz`) has no country filter: its report is the same whatever country is asked for. The extension asked once per country, so onsite figures were added once for each selected country, in each currency. It is now read once, for its own site, and shown as "Onsite earnings". Published versions up to 5.1.3 have the bug.
+- **5.2.0, first-time loading screen**: after sign-in, a progress screen (finding your stores, exploring your countries, gathering your numbers, discovering what sells, looking back 90 days, polishing your dashboard) stays until everything is in, so the dashboard never opens half filled. If nothing can be read, or progress stops for 45 seconds, it offers "Try again" and "Open the dashboard anyway". Existing users do not see it. A first load that is interrupted, or a plan that changes during it, is loaded again.
+- **5.2.0, French, German and Spanish dashboard**: Settings > Language (also on the sign-in screen): Automatic (the browser's language), English, Français, Deutsch, Español. Dates and numbers follow the language; desktop alerts are translated too. Texts are in `lang-strings.js` (applied by `i18n.js`); anything without a translation stays in English. Store names, tracking IDs and product names are never changed.
+- **5.2.0, chart**: the left axis widens to fit longer amounts.
+
 ## 2026-11-28 (5.1.4)
 
 - **5.1.4, French, German and Spanish store texts**: the name and summary come from `_locales/{en,fr,de,es}` (`default_locale` en). The dashboard itself is still English only, and the translated summaries say so. The site's demo build now loads the WOFF2 fonts.

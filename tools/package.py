@@ -11,7 +11,7 @@ import json, os, re, sys, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(ROOT), 'Affilyatics.com.zip')
-INCLUDE_FILES = ['manifest.json', 'background.js', 'popup.html', 'popup.js', 'popup.css', 'shared.js', 'plan.js', 'license.js', 'theme.js']
+INCLUDE_FILES = ['manifest.json', 'background.js', 'popup.html', 'popup.js', 'popup.css', 'shared.js', 'plan.js', 'license.js', 'theme.js', 'lang-strings.js', 'i18n.js']
 INCLUDE_DIRS = ['icons', 'fonts', '_locales']
 
 def fail(msg):

@@ -23,7 +23,7 @@ const view = { gmode: 'in', draft: { email: '', password: '' }, verify: null, ga
 const isProNow = () => planOf(license) === 'pro';
 const signedIn = () => accountOk(license);
 const isSepAccount = (a) => !!a.base && a.base !== MAIN_SITE;       // an account on another country's Associates site (Pro)
-const setAccounts = (raw) => { rawAccounts = raw || []; accounts = isProNow() ? rawAccounts : rawAccounts.filter((a) => !isSepAccount(a)).slice(0, FEATURES.free.stores); };   // Free: one store (the main one)
+const setAccounts = (raw) => { rawAccounts = normalizeAccounts(raw); accounts = isProNow() ? rawAccounts : rawAccounts.filter((a) => !isSepAccount(a)).slice(0, FEATURES.free.stores); };   // Free: one store (the main one)
 const hiddenStores = () => rawAccounts.filter((a) => !accounts.includes(a));
 const periodOk = (id) => isProNow() || FREE_PERIODS.includes(id);
 const tabOk = (id) => isProNow() || FEATURES.free.tabs.includes(id);
@@ -70,9 +70,9 @@ const curRange = () => (view.period === 'custom' && view.from && view.to ? [view
 const isLoading = () => !!status.loading && Date.now() - (status.startedAt || 0) < 180000;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtNum = (n) => Math.round(n).toLocaleString();
+const fmtNum = (n) => Math.round(n).toLocaleString(uiLocale());
 const fmtMoney = (n, cur, compact) => {
-  try { return n.toLocaleString(undefined, { style: 'currency', currency: cur, ...(compact ? { notation: 'compact', maximumFractionDigits: 1 } : {}) }); }
+  try { return n.toLocaleString(uiLocale(), { style: 'currency', currency: cur, ...(compact ? { notation: 'compact', maximumFractionDigits: 1 } : {}) }); }
   catch { return n.toFixed(2) + ' ' + cur; }
 };
 const pct = (a, b) => (b ? (a / b * 100).toFixed(2) + '%' : '—');
@@ -203,7 +203,7 @@ function chartCurrency(dayRows) {
   return s.length > 1 ? 'ALL' : (s[0] || primaryCurrency(dayRows));
 }
 const curSymbol = (c) => { try { const p = new Intl.NumberFormat('en-US', { style: 'currency', currency: c }).formatToParts(0).find((x) => x.type === 'currency'); return p ? p.value : c; } catch (_) { return c; } };
-const curName = (c) => { try { return new Intl.DisplayNames(['en'], { type: 'currency' }).of(c) || c; } catch (_) { return c; } };
+const curName = (c) => { try { return new Intl.DisplayNames([I18N.lang], { type: 'currency' }).of(c) || c; } catch (_) { return c; } };
 const CUR_MONEY = ['earnings', 'orderedRevenue', 'bounty', 'bonus', 'connections', 'rewards', 'total'];
 
 function weekStart(ds) { const d = parseYmd(ds); const k = (d.getDay() + 6) % 7; return ymd(new Date(d.getFullYear(), d.getMonth(), d.getDate() - k)); }
@@ -263,8 +263,8 @@ function buildPoints(dayRows, cur) {
 
 const fmtDate = (ds, group) => {
   const d = parseYmd(ds);
-  if (group === 'month') return d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  if (group === 'month') return d.toLocaleDateString(uiLocale(), { month: 'short', year: 'numeric' });
+  return d.toLocaleDateString(uiLocale(), { month: 'short', day: 'numeric' });
 };
 // 'ALL' = every currency drawn together, converted to US dollars at TODAY's exchange rate (RATES): not an Amazon figure, so it is marked with "~".
 const fmtCur = (v, cur, compact) => (cur === 'ALL' ? '~' + fmtMoney(v, 'USD', compact) : fmtMoney(v, cur, compact));
@@ -290,8 +290,9 @@ function smoothPath(xs, ys) {
   return d;
 }
 
+let chartLeft = 46;                                   // left margin of the chart, set each time it is drawn
 function chartGeom(pts, vis) {
-  const W = 740, H = 168, ml = 46, mr = 20, mt = 12, mb = 26; // H = 70% of the previous 240
+  const W = 740, H = 168, ml = chartLeft, mr = 20, mt = 12, mb = 26; // H = 70% of the previous 240
   const pw = W - ml - mr, ph = H - mt - mb, n = pts.length, step = pw / n;
   const max = {};
   for (const s of vis) max[s.id] = Math.max(...pts.map((p) => p[s.id]), 0) || 1;
@@ -299,6 +300,10 @@ function chartGeom(pts, vis) {
 }
 
 function chartSVG(pts, vis, cur, group) {
+  // room for the longest value on the left axis: amounts are longer in some languages ("166,3 $US")
+  const top = vis[0], peak = Math.max(...pts.map((p) => p[top.id]), 0) || 1;
+  const longest = Math.max(...[0, 1, 2, 3, 4].map((k) => String(top.money ? fmtCur(peak * k / 4, cur, true) : fmtNum(peak * k / 4)).length));
+  chartLeft = Math.max(46, Math.round(longest * 5.8) + 10);
   const { W, H, ml, mr, mt, ph, n, step, max, X, Y } = chartGeom(pts, vis);
   const prim = vis[0];
   let g = '';
@@ -399,7 +404,7 @@ function rewardsTier() {
   if (idx < 0) idx = tiers.reduce((best, t, i) => (t.revenue <= r.shipped ? i : best), -1);
   const next = tiers[idx + 1] || null, left = next ? Math.max(0, next.revenue - r.shipped) : 0;
   const [y, mo] = r.month.split('-').map(Number);
-  const month = `${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][mo - 1]} ${y}`;
+  const month = new Date(y, mo - 1, 1).toLocaleDateString(uiLocale(), { month: 'long', year: 'numeric' });
   const text = `Tier ${idx + 1}/${n} · ${next ? `${fmtMoney(left, 'USD', true)} to next` : 'top tier'}`;
   const table = tiers.map((t, i) => `${i === idx ? '▶ ' : ''}${fmtMoney(t.revenue, 'USD')} shipped → ${fmtMoney(t.bonus, 'USD')}`).join('  ·  ');
   const title = `${month}: ${idx >= 0 ? `tier ${idx + 1} of ${n} reached (${fmtMoney(r.rewards, 'USD')} bonus)` : `first tier not reached yet`}. Shipped so far ${fmtMoney(r.shipped, 'USD')}.` +
@@ -664,7 +669,7 @@ const statOff = (label, id) => `<div class="stat" style="--c:var(--s-${id})"><i>
 // ---- Store filter (under the logo) and Tags filter (after Countries) ---------------------------------
 // The flag of the country an account belongs to: the country of its own Associates site, or the US for the main account.
 const accountFlag = (a) => { const hit = Object.entries(allSites()).find(([, u]) => u === a.base); return flagSVG(hit ? hit[0] : 'US'); };
-const accountLabel = (a) => { const hit = Object.entries(allSites()).find(([, u]) => u === a.base); return hit && LOCALES[hit[0]] ? `${LOCALES[hit[0]].label} account` : 'US account'; };
+const accountLabel = (a) => { if (isOnsiteStore(a.id)) return 'Onsite earnings'; const hit = Object.entries(allSites()).find(([, u]) => u === a.base); return hit && LOCALES[hit[0]] ? `${LOCALES[hit[0]].label} account` : 'US account'; };
 // the stores that actually have something in the countries on screen (the first one is the "main store")
 const shownStores = () => { const cur = new Set(selLocales()); const l = activeAccounts().filter((a) => (a.locales || []).some((x) => cur.has(x))); return l.length ? l : activeAccounts(); };
 function storeTotals() {
@@ -812,6 +817,83 @@ function tableHTML(dayRows, cardRows) {
   return `<section class="panel">${tabs}${body}</section>`;
 }
 
+// ---- first load: one friendly progress screen until everything is in (see background.js load) --------------------------
+let firstLoad = null;                 // storage `firstLoad`: set once the first load has finished
+let skipLoader = false;               // "open the dashboard anyway", offered only when something is stuck
+const STALL_MS = 45000;
+const showLoader = () => signedIn() && !firstLoad && !skipLoader && !status.signedOut;
+const LOADER_STEPS = [
+  { id: 'stores', title: 'Finding your stores', about: 'Reading the list from your Associates account' },
+  { id: 'sites', title: 'Exploring your countries', about: 'Looking for your accounts on other Amazon country sites', pro: true },
+  { id: 'numbers', title: 'Gathering your numbers', about: 'Clicks, orders and earnings, country by country' },
+  { id: 'sales', title: 'Discovering what sells', about: 'Tracking IDs, categories and products' },
+  { id: 'history', title: 'Looking back 90 days', about: 'To estimate what is still on its way to you' },
+  { id: 'done', title: 'Polishing your dashboard', about: 'Almost there' }
+];
+const LOADER_TIPS = [
+  'Your numbers stay in your browser. They never reach our servers.',
+  'Each country keeps its own currency, so nothing gets mixed up.',
+  'Amazon prefers one question at a time, so we ask politely.',
+  'You can close this window. We keep working while Chrome is open.',
+  'Next time, your dashboard opens straight away.',
+  'Anything estimated is marked with a ~ so you always know.'
+];
+const stepWeight = { stores: 5, sites: 15, numbers: 45, sales: 20, history: 12, done: 3 };
+// -> { steps: [{id, state: 'done'|'active'|'wait', detail}], percent }
+function loaderState(f) {
+  const cur = (f && f.stage) || 'stores';
+  const pro = f ? f.pro : isProNow();
+  const order = LOADER_STEPS.filter((x) => !(x.pro && !pro) && !(f && f.stages && Object.keys(f.stages).length && (x.id === 'sales' || x.id === 'history') && !f.stages[x.id]));
+  const at = Math.max(0, order.findIndex((x) => x.id === cur));
+  let got = 0, all = 0;
+  const steps = order.map((x, i) => {
+    const part = f && f.stages && f.stages[x.id];
+    let state = i < at ? 'done' : i === at ? 'active' : 'wait';
+    if (part && part[0] >= part[1]) state = 'done'; else if (part && part[0] > 0) state = 'active';
+    if (cur === 'done') state = 'done';
+    let frac = state === 'done' ? 1 : 0, detail = x.about;
+    if (x.id === 'sites' && f && f.sites && state === 'active') { frac = f.sites[1] ? f.sites[0] / f.sites[1] : 0; detail = `Checked ${f.sites[0]} of ${f.sites[1]} Amazon country sites`; }
+    if (part && state !== 'done') { frac = part[1] ? part[0] / part[1] : 0; if (state === 'active') detail = `${part[0]} of ${part[1]} reports${f.loc && LOCALES[f.loc] ? ` · ${LOCALES[f.loc].label}` : ''}`; }
+    if (x.id === 'stores' && state === 'done' && f && f.stores) detail = `${f.stores} store${f.stores === 1 ? '' : 's'}${f.countries ? ` · ${f.countries} countr${f.countries === 1 ? 'y' : 'ies'}` : ''}`;
+    got += frac * stepWeight[x.id]; all += stepWeight[x.id];
+    return { ...x, state, detail };
+  });
+  return { steps, percent: Math.min(99, Math.round(got / all * 100)) };
+}
+function loaderShellHTML() {
+  return `<section class="boot" aria-labelledby="boot-h">
+    <div class="bootbars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <h1 id="boot-h">Getting your earnings ready</h1>
+    <p class="bootsub">The first time takes a little longer, so that everything arrives together.</p>
+    <div class="bootbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Loading progress"><i id="bootfill"></i></div>
+    <div class="bootpct" id="bootpct">0%</div>
+    <ol class="bootsteps" id="bootsteps"></ol>
+    <div class="bootalert" id="bootalert" hidden role="alert"><p id="bootmsg"></p><div class="row"><button type="button" id="bootretry" class="primary">Try again</button><button type="button" id="bootskip">Open the dashboard anyway</button></div></div>
+    <p class="boottip" id="boottip" aria-live="polite"></p>
+  </section>`;
+}
+let bootTimer = null, bootSteps = '';
+function drawLoader() {
+  const main = $('#main'); if (!main) return;
+  if (!$('#bootsteps')) { main.innerHTML = loaderShellHTML(); bootSteps = ''; }
+  const f = status.first || null;
+  const { steps, percent } = loaderState(f);
+  const html = steps.map((s) => `<li class="${s.state}"><i aria-hidden="true"></i><div><b>${esc(s.title)}</b><span>${esc(s.detail)}</span></div></li>`).join('');
+  if (html !== bootSteps) { const ol = $('#bootsteps'); if (ol) ol.innerHTML = html; bootSteps = html; }
+  const fill = $('#bootfill'); if (fill && fill.style) { fill.style.width = percent + '%'; if (fill.parentNode.setAttribute) fill.parentNode.setAttribute('aria-valuenow', String(percent)); }
+  const pc = $('#bootpct'); if (pc) pc.textContent = percent + '%';
+  const tip = $('#boottip'); if (tip) tip.textContent = LOADER_TIPS[Math.floor(Date.now() / 6000) % LOADER_TIPS.length];
+  const failed = f && f.stage === 'error';
+  const stalled = !failed && !!(f && f.at && Date.now() - f.at > STALL_MS);
+  const al = $('#bootalert');
+  if (al) {
+    al.hidden = !(failed || stalled);
+    const msg = $('#bootmsg');
+    if (msg) msg.textContent = failed ? `Something stopped us: ${f.message || status.error || 'unknown error'}` : 'This is taking longer than usual. Amazon may be slow right now.';
+  }
+  if (!bootTimer && typeof setInterval !== 'undefined') bootTimer = setInterval(() => { if (showLoader()) drawLoader(); else { clearInterval(bootTimer); bootTimer = null; } }, 2000);
+}
+
 // ---- screens -------------------------------------------------------------------------------
 function signedOutHTML() {
   return `<section class="panel state">
@@ -858,6 +940,20 @@ function storesSettingsHTML() {
   const note = isProNow() ? 'Untick a store to leave it out of every number, chart and alert.' : `The Free plan includes <b>1 store</b>.${hid.length ? ` Your other ${hid.length} store${hid.length > 1 ? 's are' : ' is'} included in Pro.` : ''}`;
   return `<p class="muted small" style="margin:0 0 6px">${note}</p><div class="srows">${rows}${locked}</div>`;
 }
+// ---- language ------------------------------------------------------------------------------------
+const LANG_FLAG = { en: 'US', fr: 'FR', de: 'DE', es: 'ES' };
+const GLOBE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+function languageHTML(compact) {
+  const pref = settings.lang && UI_LANGS[settings.lang] ? settings.lang : 'auto';
+  const chip = (code, icon, name, extra = '') => `<button type="button" class="langchip ${pref === code ? 'on' : ''}" data-lang="${code}" aria-pressed="${pref === code}"${extra}>${icon}<span${code === 'auto' ? '' : ' translate="no"'}>${name}</span></button>`;
+  return `<div class="langpick${compact ? ' compact' : ''}" role="group" aria-label="Language">${chip('auto', GLOBE, 'Automatic', ' title="Follow your browser\'s language"')}${Object.entries(UI_LANGS).map(([c, n]) => chip(c, flagSVG(LANG_FLAG[c]), n)).join('')}</div>`;
+}
+async function chooseLanguage(code) {
+  await saveSettings({ lang: code }, false);
+  try { if (view.showSettings) sessionStorage.setItem('affilyatics-reopen', 'settings'); } catch (_) { /* fine without it */ }
+  location.reload();                                   // the whole page is drawn again in the new language
+}
+
 // ---- sign-in gate: an account (email or Google) is required, Free included ---------------------------------------------
 // The "Sign in" button makes the worker open our sign-in web page; this screen then polls (every 2 s) until the page confirms.
 function gateHTML() {
@@ -883,7 +979,7 @@ function gateHTML() {
     <button type="button" id="gsubmit" class="primary" ${busy}>${up ? 'Create my free account' : 'Sign in'}</button>
     ${up ? '' : '<button type="button" id="gforgot" class="linkbtn">Forgot your password?</button>'}</div>
     ${legal}
-    <p class="muted small"><button type="button" id="signin" class="linkbtn">Trouble signing in? Use the website instead</button></p></section>`;
+    <p class="muted small"><button type="button" id="signin" class="linkbtn">Trouble signing in? Use the website instead</button></p>${languageHTML(true)}</section>`;
 }
 // Footer of the sign-in screen (the dashboard itself has none).
 const listenerClick = (el) => { if (el && el.click) el.click(); };
@@ -963,7 +1059,7 @@ function drawTour() {
 }
 // the very first time (and only when the dashboard is really on screen): offer the tour
 function maybeStartTour() {
-  if (view.notifAsk || !signedIn() || settings.tourDone || view.tourShown || view.tour != null || view.showSettings || status.signedOut || !accounts.length || isLoading()) return;
+  if (showLoader() || view.notifAsk || !signedIn() || settings.tourDone || view.tourShown || view.tour != null || view.showSettings || status.signedOut || !accounts.length || isLoading()) return;
   view.tourShown = true; view.tour = 0;
 }
 
@@ -1100,6 +1196,7 @@ function settingsHTML() {
     ? `<label class="nt"><input type="checkbox" data-notify="${id}" ${conf[id] ? 'checked' : ''}><i class="sw" style="background:var(--s-${col})"></i><span>${label}</span>${FREE_NOTIFY.includes(id) ? '' : proMark()}</label>`
     : `<label class="nt locked" data-lock="notify"><input type="checkbox" disabled><i class="sw" style="background:var(--s-${col})"></i><span>${label}</span>${PRO_PILL}</label>`)).join('');
   return `<section class="set">
+    <h2>Language</h2>${languageHTML()}
     <div class="setgrid">
       <div><h2>Countries</h2>${countriesSettingsHTML()}</div>
       <div><h2>Stores</h2>${storesSettingsHTML()}</div>
@@ -1119,7 +1216,7 @@ const CHEVRON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" str
 const ICON_CAL = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>';
 const closePops = () => { view.ddOpen = view.perOpen = view.calOpen = view.notifOpen = view.locOpen = view.storeOpen = view.tagOpen = view.curOpen = view.acctOpen = false; };
 const anyPopOpen = () => view.ddOpen || view.perOpen || view.calOpen || view.notifOpen || view.locOpen || view.storeOpen || view.tagOpen || view.curOpen || view.acctOpen;
-const fmtDay = (s, withYear) => parseYmd(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}) });
+const fmtDay = (s, withYear) => parseYmd(s).toLocaleDateString(uiLocale(), { month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}) });
 const rangeText = (a, b, withYear = true) => (a === b ? fmtDay(a, withYear) : `${fmtDay(a, withYear)} – ${fmtDay(b, withYear)}`);
 
 // Period list: same look as the Metrics menu.
@@ -1150,7 +1247,7 @@ function calHTML() {
     cells.push(`<button type="button" class="${cls}" data-calday="${day}" ${day > today ? 'disabled' : ''} aria-label="${day}" aria-pressed="${day === lo || day === hi}">${d}</button>`);
   }
   const wd = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((w) => `<span class="wd">${w}</span>`).join('');
-  const title = first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const title = first.toLocaleDateString(uiLocale(), { month: 'long', year: 'numeric' });
   const statusText = both ? rangeText(lo, hi) : c.start ? `${fmtDay(c.start, true)} → pick the last day` : 'Pick the first day';
   const canNext = shiftMonth(c.month, 1) <= today.slice(0, 7);
   return `<div class="menu cal" role="dialog" aria-label="Choose dates">
@@ -1178,7 +1275,7 @@ function timeAgo(ts) {
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return new Date(ts).toLocaleDateString(uiLocale(), { month: 'short', day: 'numeric' });
 }
 function notifPanelHTML() {
   const conf = notifyConf();
@@ -1272,6 +1369,17 @@ function render() {
     else if (!need && view.tourNotif) view.notifOpen = false;
     view.tourNotif = need; }
   if (!signedIn()) { view.showSettings = false; view.tour = null; }
+  const booting = showLoader();
+  { const b = document.body; if (b && b.classList && b.classList.toggle) b.classList.toggle('booting', booting); }
+  if (booting) {                       // nothing of the dashboard is drawn until the first load is complete
+    closePops(); view.showSettings = false; view.tour = null; view.upsell = null;
+    const up = $('#upsell'); if (up) up.innerHTML = '';
+    const th = $('#theme'); if (th) th.innerHTML = isDark() ? ICON_SUN : ICON_MOON;
+    const ft = $('#pagefooter'); if (ft) ft.hidden = true;
+    const prog = $('#progress'); if (prog) prog.hidden = true;
+    drawLoader(); ensureAuthPolling(); ensurePlanPolling(); drawTour();
+    return;
+  }
   { const b = document.body; if (b && b.classList && b.classList.toggle) b.classList.toggle('gate-mode', !signedIn()); const ft = $('#pagefooter'); if (ft) { ft.hidden = signedIn(); ft.innerHTML = signedIn() ? '' : footerHTML(); } }
   pruneTags();
   persistView();
@@ -1280,7 +1388,7 @@ function render() {
   prog.hidden = !loading;
   if (loading) prog.firstElementChild.style.transform = `scaleX(${status.total ? (status.done || 0) / status.total : 0.05})`;
   $('#status').textContent = loading ? `Loading ${status.done || 0}/${status.total || '…'}`
-    : status.updatedAt ? `Updated ${new Date(status.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    : status.updatedAt ? `Updated ${new Date(status.updatedAt).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })}` : '';
   const stamps = amazonStamps();
   $('#status').title = 'Checked automatically; only data that is due is re-downloaded.' + (stamps.length ? '\nAmazon data last updated: ' + stamps.join(' · ') : '');
   const upg = $('#upgradebtn'); if (upg) { const ti = trialInfo(); const wrap = upg.closest ? upg.closest('.upwrap') : null; upg.hidden = !signedIn() || (isProNow() && !ti); if (wrap) wrap.hidden = upg.hidden; const tipEl = $('#uptip'); if (tipEl) tipEl.innerHTML = upgradeTipHTML(ti); upg.textContent = ti ? `${ti.daysLeft} day${ti.daysLeft === 1 ? '' : 's'} left in Pro` : (trialAvailable() ? 'Upgrade to Pro for free' : 'Upgrade to Pro'); }          // Free plan only: a button next to the close X
@@ -1420,6 +1528,9 @@ document.addEventListener('click', async (e) => {
   if (q('#signincancel')) { gateAction('authcancel'); return; }
   if (q('#signout')) { await chrome.runtime.sendMessage({ type: 'license', action: 'signout' }).catch(() => {}); closePops(); view.planMsg = null; view.upsell = null; view.showSettings = false; render(); return; }
   if (q('#dismissunlock')) { view.justUnlocked = 0; render(); return; }
+  if (q('[data-lang]')) { chooseLanguage(q('[data-lang]').dataset.lang); return; }
+  if (q('#bootretry')) { status = { ...status, first: null, error: null }; chrome.storage.local.set({ status }); render(); requestLoad(true); return; }
+  if (q('#bootskip')) { skipLoader = true; render(); requestLoad(); return; }
   if (q('#rateyes')) { chrome.tabs.create({ url: REVIEW_URL }); endRateAsk(); return; }
   if (q('#rateno')) { endRateAsk(); return; }
   if (q('#dismisstrial')) { saveSettings({ dismissTrialEnded: true }, false); render(); return; }
@@ -1588,6 +1699,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target 
 
 chrome.storage.onChanged.addListener((ch) => {
   let dirty = false;
+  if (ch.firstLoad) { firstLoad = ch.firstLoad.newValue || null; dirty = true; if (firstLoad) requestLoad(); }
   if (ch.cache) { cache = ch.cache.newValue || {}; dirty = true; }
   if (ch.status) { status = ch.status.newValue || {}; dirty = true; }
   if (ch.license) { const was = signedIn(), wasPro = isProNow(); license = ch.license.newValue || {}; setAccounts(rawAccounts); clampView(); if (!was && signedIn()) { view.gateMsg = ''; requestLoad(true); } if (was && !signedIn()) { closePops(); view.showSettings = false; } if (!wasPro && isProNow()) { view.unlockGift = license.ent && license.ent.source === 'gift' ? (license.ent.cycle === 'lifetime' ? 'lifetime' : 'month') : null; view.justUnlocked = Date.now(); view.fastUntil = 0; requestLoad(true); if (typeof setTimeout !== 'undefined') setTimeout(() => { if (view.justUnlocked && Date.now() - view.justUnlocked >= 14900) { view.justUnlocked = 0; render(); } }, 15000); } dirty = true; }
@@ -1610,9 +1722,11 @@ chrome.storage.onChanged.addListener((ch) => {
 (async () => {
   try {
     if (new URLSearchParams(location.search).has('full')) document.body.classList.add('full');
-    const st = await chrome.storage.local.get(['settings', 'cache', 'status', 'accounts', 'notif', 'viewState', 'license', 'countrySites', 'rates', 'notifAsk', 'rate']);
+    const st = await chrome.storage.local.get(['settings', 'cache', 'status', 'accounts', 'notif', 'viewState', 'license', 'countrySites', 'rates', 'notifAsk', 'rate', 'firstLoad', 'firstPending']);
     applyDiscovered(st.countrySites); applyRates(st.rates); track('popup_open');
     license = st.license || {};
+    // someone updating from an earlier version already has data: no first-load screen for them
+    firstLoad = st.firstLoad || (!st.firstPending && st.status && st.status.checkedAt && Object.keys(st.cache || {}).length ? { at: st.status.checkedAt } : null);
     settings = { ...DEFAULTS, ...(st.settings || {}) };
     cache = st.cache || {}; status = st.status || {}; setAccounts(st.accounts); notif = st.notif || { items: [], readAt: 0 };
     view.period = settings.period;
@@ -1620,6 +1734,9 @@ chrome.storage.onChanged.addListener((ch) => {
     if (settings.theme) { applyTheme(settings.theme); try { localStorage.setItem('affilyatics-theme', settings.theme); } catch (_) {} }
     restoreView(st.viewState);
     clampView();
+    setLang(settings.lang);
+    try { if (sessionStorage.getItem('affilyatics-reopen') === 'settings') { sessionStorage.removeItem('affilyatics-reopen'); view.showSettings = true; } } catch (_) { /* fine */ }
+    startTranslating();
     view.notifAsk = !!st.notifAsk;
     if (accountOk(license)) await countOpen(st.rate); else view.rate = st.rate || null;
     render();

@@ -63,6 +63,15 @@ function applyDiscovered(d) {
   }
 }
 
+// An Onsite Store ID (Amazon creates it for onsite / Influencer earnings; it starts with "onamz") has ONE report for its
+// whole site: Amazon's page has no country filter for it, and a request with a country returns the same figures whatever
+// the country (checked on a real account, 2026-11-28). Asked once per country, everything would be counted several times,
+// so such a store only gets the country of its own site: the US on the main site, otherwise that site's country.
+const isOnsiteStore = (id) => /^onamz/i.test(String(id));
+const normalizeAccounts = (list) => (list || []).map((a) => (isOnsiteStore(a.id)
+  ? { ...a, locales: [a.base && a.base !== MAIN_SITE ? (a.locales || [])[0] || 'US' : 'US'] }
+  : a));
+
 const PERIODS = [
   { id: 'today', label: 'Today', current: true },
   { id: 'yesterday', label: 'Yesterday', current: false },
@@ -77,7 +86,7 @@ const PERIODS = [
 ];
 
 const DEFAULTS = {
-  countries: ['US', 'CA', 'GB', 'FR', 'DE'], accounts: null, period: 'month', tab: 'ALL',
+  countries: ['US', 'CA', 'GB', 'FR', 'DE'], accounts: null, period: 'month', tab: 'ALL', lang: 'auto',
   // which events create a notification; `desktop` = also show Chrome desktop alerts (needs the optional "notifications" permission)
   notify: { orders: true, commissions: true, bonuses: true, rewards: true, enroll: true, connections: true, signedout: true, dataissue: true, desktop: false }
 };
