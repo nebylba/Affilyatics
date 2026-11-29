@@ -20,8 +20,11 @@ sub('<title>Affilyatics</title>', '<title>Affilyatics live demo</title>\n<meta n
 sub('<link rel="icon" type="image/svg+xml" href="icons/favicon-light.svg">', '<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">');
 sub('<script src="theme.js"></script>', '<script>try { var s = localStorage.getItem("affilyatics-site-theme"); if (s) localStorage.setItem("affilyatics-theme", s); } catch (e) {}</script>\n<script src="app/theme.js"></script>');
 sub('<link rel="stylesheet" href="popup.css">', '<link rel="stylesheet" href="app/popup.css">\n<link rel="stylesheet" href="demo.css">');
-sub('src="icons/logo-light.svg"', 'src="../assets/logo-light.svg"');
-sub('src="icons/logo-dark.svg"', 'src="../assets/logo-dark.svg"');
+// width and height (the logo's shape) reserve its space before it loads, so nothing moves on the website
+sub('src="icons/logo-light.svg"', 'src="../assets/logo-light.svg" width="2317" height="678"');
+sub('src="icons/logo-dark.svg"', 'src="../assets/logo-dark.svg" width="2317" height="678"');
+// ask for the fonts early: text that changes font late also moves the page
+sub('<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">', '<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">\n' + ['Regular', 'Medium', 'SemiBold'].map(w => '<link rel="preload" as="font" type="font/woff2" href="../assets/fonts/Oswald-' + w + '.woff2" crossorigin>').join('\n'));
 sub('<body>', '<body>\n<div class="demobar"><b>Live demo</b> with demo data. Everything works: try the Store, Countries and Tags filters, the period, the tabs, the bell and Settings. <a href="#" class="demotour" onclick="window.startAffilyaticsTour &amp;&amp; startAffilyaticsTour(); return false">Take the tour</a> <span class="demoplan">View as <a href="?plan=free&full=1">Free</a> · <a href="?full=1">Pro</a></span> <a class="demobtn" href="../#plans" target="_top">Try it free for 14 days</a></div>');
 sub('<script src="shared.js"></script>\n<script src="lang-strings.js"></script>\n<script src="i18n.js"></script>\n<script src="plan.js"></script>\n<script src="popup.js"></script>', '<script src="demo.js"></script>\n<script src="app/shared.js"></script>\n<script src="app/lang-strings.js"></script>\n<script src="app/i18n.js"></script>\n<script src="app/plan.js"></script>\n<script src="app/popup.js"></script>\n<script src="demo-ui.js"></script>');
 // Cache busting: a browser that visited the demo before must not keep showing the old extension files. Every build stamps a new version
