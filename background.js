@@ -445,38 +445,71 @@ function parseRewardCards(html, status) {
   return out;
 }
 
-// ---- Creator Rewards offers that need you to enrol ----------------------------------------------------
-// The Current page says "Store ID x is enrolled."; the Upcoming tab says "... has no upcoming promotions." when empty.
-// When a store is NOT enrolled in a live or upcoming offer, the page shows a "not enrolled" sentence and/or an Enroll / Join / Opt-in
-// button (wording not seen yet on this account, so the check is generous but only fires for a real offer: month or duration found).
-const ENROLL_RE = /\b(enroll|enrol|opt[ -]?in|join|sign[ -]?up|participate|accept)\b/i;
-function parseRewardOffer(html, tab) {
-  const body = String(html).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ');
-  const text = body.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/\s+/g, ' ').trim();
-  if (/\bno (upcoming )?(promotions?|offers?)\b/i.test(text)) return null;
-  const buttons = [...body.matchAll(/<(?:button|a)\b[^>]*>([\s\S]*?)<\/(?:button|a)>/gi)].map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).filter((t) => t && !/^(current|upcoming|ended)$/i.test(t));
-  const notEnrolled = /\b(not|isn['’]t|aren['’]t)\s+(yet\s+)?enrolled\b/i.test(text);
-  const enrolled = !notEnrolled && /\b(is|are|you(?:'ve| have))\s+enrolled\b/i.test(text);
-  const btn = buttons.find((t) => ENROLL_RE.test(t) && t.length < 40);
-  const label = (text.match(new RegExp('(' + MONTHS.join('|') + ')\\s+(\\d{4})')) || []);
-  const dur = (text.match(/Offer duration:\s*([^.]*?\d{4}\s*[-–]\s*[^.]*?\d{4})/i) || [])[1] || '';
-  if (!(notEnrolled || (btn && !enrolled))) return null;
-  if (!label[0] && !dur) return null;                 // nothing that looks like an offer: do not guess
-  return { tab, label: label[0] || '', duration: dur.trim(), button: btn || '' };
+// ---- Amazon offers (Promotions > Creator Rewards: monthly bonuses and rate promotions) -------------------------------
+// A tab lists each offer under its title ("Rate Promotion December 2026"). The offer's message is NOT in the page's own text:
+// Amazon puts it inside a data-rich-html attribute (seen 2026-12-01), so it has to be opened before reading. We announce an
+// offer that is not accepted yet. When the message says nothing either way, an upcoming offer is announced as "new": we do not
+// claim that it must be accepted.
+const ACCEPT_RE = /\b(enroll|enrol|opt[ -]?in|join|sign[ -]?up|participate|accept)\b/i;
+const unescapeHtml = (s) => s.replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+  .replace(/&nbsp;/g, ' ').replace(/&rsquo;/g, '’').replace(/&ndash;/g, '–').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+const openHidden = (html) => html.replace(/<[^<>]*?\sdata-rich-html=(?:"([^"]*)"|'([^']*)')[^<>]*>/g, (tag, a, b) => `${tag} ${unescapeHtml(a ?? b)} `);
+const plainText = (html) => unescapeHtml(html.replace(/<[^<>]*?\sdata-rich-html=(?:"[^"]*"|'[^']*')[^<>]*>/g, ' ').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+
+function offerState(segment) {
+  const text = plainText(segment);
+  const notEnrolled = /\b(not|isn['’]t|aren['’]t)\s+(yet\s+)?enrol+ed\b/i.test(text);
+  // "After you've enrolled, you will earn…" explains the offer: it does not say that you have
+  const said = text.replace(/\b(after|once|when|if|until|before|unless)\b[^.]{0,40}?\benrol+ed\b/gi, ' ');
+  if (!notEnrolled && /\b(has|have|is|are|you['’]ve)\s+(been\s+|already\s+)?enrol+ed\b/i.test(said)) return { enrolled: true };
+  const buttons = [
+    ...[...segment.matchAll(/<(button|a)\b[^<>]*>([\s\S]*?)<\/\1>/gi)].map((m) => plainText(m[2])),
+    ...[...segment.matchAll(/<span\b[^<>]*class="[^"]*a-button-text[^"]*"[^<>]*>([\s\S]*?)<\/span>/gi)].map((m) => plainText(m[1])),
+    ...[...segment.matchAll(/<input\b[^<>]*\svalue="([^"]*)"/gi)].map((m) => unescapeHtml(m[1]))
+  ];
+  const accept = notEnrolled || buttons.some((t) => t.length < 40 && ACCEPT_RE.test(t)) || /\bexpires in \d+ days?\b/i.test(text);
+  const run = text.match(/will run from (.{6,30}?\d{4}) (?:to|through|until) (.{6,30}?\d{4})/i);
+  const duration = run ? `${run[1]} – ${run[2]}` : ((text.match(/Offer duration:\s*([^.]*?\d{4}\s*[-–]\s*[^.]*?\d{4})/i) || [])[1] || '').trim();
+  return { enrolled: false, accept, duration };
 }
+
+// -> [{ tab, title, month, duration, accept }]: the offers of one tab that deserve an alert
+function parseRewardOffers(html, tab) {
+  const body = openHidden(String(html).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' '))
+    .replace(/<button\b[^<>]*>\s*(?:<[^<>]*>\s*)*(Current|Upcoming|Ended)\s*(?:<[^<>]*>\s*)*<\/button>/gi, ' ');   // the three tab buttons
+  const month = `(${MONTHS.join('|')}) (\\d{4})`;
+  const heading = new RegExp(`^(.{3,60}?) ${month}$`);
+  let heads = [...body.matchAll(/<a\b[^<>]*>([\s\S]*?)<\/a>/gi)].map((m) => ({ at: m.index, got: plainText(m[1]).match(heading) })).filter((h) => h.got);
+  if (!heads.length) {                                   // another layout: one offer, if a known kind of title can be seen
+    const got = plainText(body).match(new RegExp(`\\b(Rate Promotion|Creator Rewards|(?:Bonus|Bounty) (?:Promotion|Offer)) ${month}\\b`));
+    if (got) heads = [{ at: 0, got }];
+  }
+  const out = [];
+  heads.forEach((h, i) => {
+    const s = offerState(body.slice(h.at, i + 1 < heads.length ? heads[i + 1].at : undefined));
+    if (s.enrolled || (!s.accept && tab !== 'Upcoming')) return;          // on "Current" only an offer that visibly waits for you
+    out.push({ tab, title: h.got[1], month: `${h.got[2]} ${h.got[3]}`, duration: s.duration, accept: s.accept });
+  });
+  return out;
+}
+
+const OFFER_MEMORY_MS = 200 * 86400000;
 const detectEnroll = (acct, offers) => oneAtATime(() => detectEnrollNow(acct, offers));
+// Each offer is announced once per store. What was announced is remembered even when a reading misses it.
 async function detectEnrollNow(acct, offers) {
   const { enrollSeen = {} } = await chrome.storage.local.get('enrollSeen');
-  let changed = false; const live = new Set();
+  let changed = false;
+  const count = {};
   for (const o of offers) {
-    const key = `${acct}|${o.tab}|${o.label || o.duration || 'offer'}`; live.add(key);
+    const base = `${acct}|${o.title}|${o.month}`, n = (count[`${o.tab}|${base}`] = (count[`${o.tab}|${base}`] || 0) + 1);   // two offers with the same title
+    const key = n > 1 ? `${base}|${n}` : base;
     if (enrollSeen[key]) continue;
     enrollSeen[key] = Date.now(); changed = true;
-    pushEvent('enroll', `Creator Rewards: enrollment needed${o.label ? ` · ${o.label}` : ''}`,
-      `${o.tab === 'Upcoming' ? 'A new Creator Rewards offer is coming' : 'A Creator Rewards offer is open'}${o.duration ? ` (${o.duration})` : ''}. Click to open the page and enroll store ${acct}.`,
+    pushEvent('enroll', `${o.accept ? 'Amazon offer to accept' : 'New Amazon offer'}: ${o.title} · ${o.month}`,
+      `${o.duration ? `It runs ${o.duration}. ` : ''}Click to open the page and ${o.accept ? 'accept' : 'check'} it for store ${acct}.`,
       { url: `${BASE}/creatorRewards?store_id=${encodeURIComponent(acct)}`, loc: 'US', acct, cur: null, amount: 0 });
   }
-  for (const k of Object.keys(enrollSeen)) if (k.startsWith(acct + '|') && !live.has(k)) { delete enrollSeen[k]; changed = true; }   // enrolled or ended: a later offer announces again
+  for (const k of Object.keys(enrollSeen)) if (Date.now() - enrollSeen[k] > OFFER_MEMORY_MS) { delete enrollSeen[k]; changed = true; }
   if (changed) await chrome.storage.local.set({ enrollSeen });
 }
 
@@ -526,17 +559,17 @@ async function fetchRewardMonths(acct, fresh) {
   try {
     const { rewardsOffers = {} } = await chrome.storage.local.get('rewardsOffers');
     let memo = rewardsOffers[acct];
-    if (!memo || Date.now() - memo.at > 30 * 60000) {
-      let up = memo ? memo.up : null;
+    if (!memo || !memo.list || Date.now() - memo.at > 30 * 60000) {
+      let list = (memo && memo.list) || [];
       const upcomingTab = await readTab('Upcoming');
-      if (upcomingTab !== null) up = parseRewardOffer(upcomingTab, 'Upcoming');
-      memo = { at: Date.now(), up: up || null };
+      if (upcomingTab !== null) list = parseRewardOffers(upcomingTab, 'Upcoming');
+      memo = { at: Date.now(), list };
       await oneAtATime(async () => {
         const all = (await chrome.storage.local.get('rewardsOffers')).rewardsOffers || {};
         all[acct] = memo; await chrome.storage.local.set({ rewardsOffers: all });
       });
     }
-    if (currentTab !== null) await detectEnroll(acct, [parseRewardOffer(currentTab, 'Current'), memo.up].filter(Boolean));
+    await detectEnroll(acct, [...(currentTab === null ? [] : parseRewardOffers(currentTab, 'Current')), ...memo.list]);
   } catch (e) { console.warn('[affilyatics] enrollment check failed:', e.message); }
   const months = await saveRewardMonths(acct, read, currentTab !== null && endedTab !== null);
   await persistNotify();

@@ -182,6 +182,7 @@ const STRINGS = {
   'New order': ['Nouvelle commande', 'Neue Bestellung', 'Nuevo pedido'],
   'Commissions': ['Commissions', 'Provisionen', 'Comisiones'],
   'Bonuses & bounties': ['Bonus et primes', 'Boni & Prämien', 'Bonos y recompensas'],
+  'Amazon offers: new or to accept': ['Offres Amazon : nouvelles ou à accepter', 'Amazon-Angebote: neu oder anzunehmen', 'Ofertas de Amazon: nuevas o por aceptar'],
   'Creator Rewards: enrollment needed': ['Creator Rewards : inscription requise', 'Creator Rewards: Anmeldung nötig', 'Creator Rewards: hay que inscribirse'],
   'Signed-out warnings': ['Alertes de déconnexion', 'Abmelde-Warnungen', 'Avisos de sesión cerrada'],
   'Amazon report issues': ['Problèmes de rapports Amazon', 'Probleme mit Amazon-Berichten', 'Problemas en informes de Amazon'],
@@ -437,6 +438,11 @@ const STRINGS = {
 };
 
 const PATTERNS = [
+  [/^Amazon offer to accept: (.+)$/, ['Offre Amazon à accepter : $1', 'Amazon-Angebot zum Annehmen: $1', 'Oferta de Amazon por aceptar: $1']],
+  [/^New Amazon offer: (.+)$/, ['Nouvelle offre Amazon : $1', 'Neues Amazon-Angebot: $1', 'Nueva oferta de Amazon: $1']],
+  [/^It runs ([^.]+ – [^.]+)\.$/, ['Période : $1.', 'Laufzeit: $1.', 'Duración: $1.']],
+  [/^Click to open the page and accept it for store (\S+)\.$/, ['Cliquez pour ouvrir la page et l’accepter pour la boutique $1.', 'Klicken, um die Seite zu öffnen und es für Shop $1 anzunehmen.', 'Haz clic para abrir la página y aceptarla para la tienda $1.']],
+  [/^Click to open the page and check it for store (\S+)\.$/, ['Cliquez pour ouvrir la page et la consulter pour la boutique $1.', 'Klicken, um die Seite zu öffnen und es für Shop $1 anzusehen.', 'Haz clic para abrir la página y revisarla para la tienda $1.']],
   [/^(\d+) stores on your main account$/, ['$1 boutiques sur votre compte principal', '$1 Shops in Ihrem Hauptkonto', '$1 tiendas en tu cuenta principal']],
   [/^(\d+) more stores found there$/, ['$1 boutiques de plus trouvées', '$1 weitere Shops gefunden', '$1 tiendas más encontradas']],
   [/^Amazon asks you to accept its operating agreement for (.+)$/, ['Amazon vous demande d’accepter son contrat pour $1', 'Amazon bittet Sie, die Teilnahmebedingungen für $1 zu akzeptieren', 'Amazon te pide aceptar su acuerdo operativo para $1']],

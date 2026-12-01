@@ -158,6 +158,56 @@ const DEC1 = '2026-12-01T13:30:00Z';
       check(`translated (${l})`, /updated|bonus updated/.test(out), false);
     }
   }
+  // ---- 10. offers: the layout seen on 2026-12-01 (title in a link, message hidden in data-rich-html) ------------------------
+  {
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const tabs = '<div>Creator Rewards</div><button class="tab"><span>Current</span></button><button class="tab">Upcoming</button><button class="tab">Ended</button>';
+    const head = (title) => `<div class="row"><a href="#" data-action="a-expander-toggle"><i></i><span><span>${title.split(' ').slice(0, -2).join(' ')}</span> <span>${title.split(' ').slice(-2).join(' ')}</span></span></a>`;
+    const rich = (msg) => `<div class="content"><span data-rich-html="${esc(msg)}"></span></div>`;
+    const ENROLLED = rich('Store ID a-20 has enrolled in this <a href="https://x.test/p?a=1">Merch on Demand rate promotion</a>. Following the promotion, you will receive credit.') + '</div>';
+    // the wording of the offer before it was accepted, as it was on screen
+    const WAITING = rich('This <a href="https://x.test">Merch on Demand rate promotion</a> will run from December 5, 2026 to December 15, 2026. After you&#39;ve enrolled, you will earn an additional +3% commission rate.')
+      + '<span class="a-button a-button-primary"><span class="a-button-inner"><input class="a-button-input" type="submit"><span class="a-button-text">Accept offer</span></span></span><span>Expires in 10 days</span></div>';
+    const TITLE = 'Rate Promotion December 2026';
+    const run = async (upcoming, current) => {
+      const w = world(DEC1);
+      w.state.Upcoming = upcoming; if (current) w.state.Current = current;
+      await w.fetchMonths();
+      return { w, n: w.news() };
+    };
+    check('accepted offer: no alert', (await run(tabs + head(TITLE) + ENROLLED)).n, []);
+    let r = await run(tabs + head(TITLE) + '</div>');
+    check('only the title can be read: "new offer", no claim that it must be accepted', r.n, ['New Amazon offer: Rate Promotion · December 2026 | Click to open the page and check it for store a-20.']);
+    r = await run(tabs + head(TITLE) + WAITING);
+    check('waiting offer: "to accept", with its dates', r.n, ['Amazon offer to accept: Rate Promotion · December 2026 | It runs December 5, 2026 – December 15, 2026. Click to open the page and accept it for store a-20.']);
+    await r.w.fetchMonths();
+    r.w.bag.rewardsOffers['a-20'].at = 0; r.w.state.Upcoming = 'error';
+    await r.w.fetchMonths();
+    r.w.bag.rewardsOffers['a-20'].at = 0; r.w.state.Upcoming = 'Creator Rewards: no upcoming promotions.';
+    await r.w.fetchMonths();
+    r.w.bag.rewardsOffers['a-20'].at = 0; r.w.state.Upcoming = tabs + head(TITLE) + WAITING;
+    await r.w.fetchMonths();
+    check('announced once, even after failed or empty readings', r.w.news(), []);
+    r = await run(tabs + head(TITLE) + ENROLLED + head('Bonus Promotion January 2027') + WAITING);
+    check('an accepted offer does not hide the next one', r.n.map((x) => x.split(' | ')[0]), ['Amazon offer to accept: Bonus Promotion · January 2027']);
+    check('no upcoming offer: nothing', (await run('Creator RewardsCurrentUpcomingEnded Store ID a-20 has no upcoming promotions.')).n, []);
+    check('"Current" with only a running bonus: no offer alert', (await run('Creator Rewards: no upcoming promotions.', NOV)).n.filter((x) => /offer/i.test(x)), []);
+    check('"is not enrolled" asks to accept', (await run(tabs + head(TITLE) + rich('Store ID a-20 is not enrolled in this promotion.') + '</div>')).n.map((x) => x.split(':')[0]), ['Amazon offer to accept']);
+    // a memory saved by the previous version is read again at once
+    const w = world(DEC1, { rewardsOffers: { 'a-20': { at: Date.parse(DEC1), up: null } } });
+    w.state.Upcoming = tabs + head(TITLE) + '</div>';
+    await w.fetchMonths();
+    check('after the update, the upcoming tab is read again', w.news().length, 1);
+    const c = vm.createContext({ navigator: { language: 'en' } });
+    vm.runInContext(read('lang-strings.js') + read('i18n.js'), c);
+    for (const l of ['fr', 'de', 'es']) for (const text of ['Amazon offers: new or to accept', 'Amazon offer to accept: Rate Promotion · December 2026', 'New Amazon offer: Rate Promotion · December 2026',
+      'It runs December 5, 2026 – December 15, 2026. Click to open the page and accept it for store a-20.', 'Click to open the page and check it for store a-20.']) {
+      c.__t = text;
+      const out = vm.runInContext(`setLang('${l}'); tr(__t)`, c);
+      if (out === text || /Click to|It runs|Amazon offer/.test(out)) check(`translated (${l}): ${text}`, out, '(a translation)');
+    }
+    check('offer texts translated in three languages', true, true);
+  }
   console.log(failures ? `${failures} FAILED` : 'all passed');
   process.exit(failures ? 1 : 0);
 })();
