@@ -464,7 +464,8 @@ function parseRewardOffer(html, tab) {
   if (!label[0] && !dur) return null;                 // nothing that looks like an offer: do not guess
   return { tab, label: label[0] || '', duration: dur.trim(), button: btn || '' };
 }
-async function detectEnroll(acct, offers) {
+const detectEnroll = (acct, offers) => oneAtATime(() => detectEnrollNow(acct, offers));
+async function detectEnrollNow(acct, offers) {
   const { enrollSeen = {} } = await chrome.storage.local.get('enrollSeen');
   let changed = false; const live = new Set();
   for (const o of offers) {
@@ -479,6 +480,15 @@ async function detectEnroll(acct, offers) {
   if (changed) await chrome.storage.local.set({ enrollSeen });
 }
 
+// Several stores (and the dashboard and the alarm) work at the same moment, and these records hold all stores together:
+// read + change + save is done one at a time, or one store would write over another's.
+let storeChain = Promise.resolve();
+function oneAtATime(fn) {
+  const run = storeChain.then(fn);
+  storeChain = run.catch(() => {});
+  return run;
+}
+
 const REWARDS_TTL_MS = 4.5 * 60000; // every 5-minute alarm re-reads it (a hair under 5 min so a slightly early alarm still counts)
 // The month list does not depend on the selected period: fetched at most once an hour per store (persisted).
 async function fetchRewardMonths(acct, fresh) {
@@ -489,42 +499,65 @@ async function fetchRewardMonths(acct, fresh) {
   if (/\/ap\/|signin/i.test(res.url) || res.status === 401) throw new AuthError('Session expired');
   if (!res.ok) throw new Error(`creatorRewards ${acct}: HTTP ${res.status}`);
   const html = await res.text();
-  const months = parseRewardCards(html, 'current');
   const tag = html.match(/<[^>]*data-acp-path=[^>]*>/);
   const path = tag && attr(tag[0], 'data-acp-path'), params = tag && attr(tag[0], 'data-acp-params');
-  if (path && params) {
-    const r = await pageRequest(BASE + path.replace(/\/?$/, '/') + 'switchTab', {
-      method: 'POST', credentials: 'include',
-      headers: { Accept: 'text/html, */*; q=0.01', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'x-amz-acp-params': params },
-      body: JSON.stringify({ tab: 'Ended', storeId: acct, associateProgramId: 1 })
-    });
-    if (r.ok) months.push(...parseRewardCards(await r.text(), 'ended'));
-  }
-  // offers that need enrolling: the current page every time, the Upcoming tab at most every 30 min
+  // One tab of the page. null = it could not be read (an error, no answer, or something that is not this page).
+  const readTab = async (tab) => {
+    if (!path || !params) return null;
+    try {
+      const r = await pageRequest(BASE + path.replace(/\/?$/, '/') + 'switchTab', {
+        method: 'POST', credentials: 'include',
+        headers: { Accept: 'text/html, */*; q=0.01', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'x-amz-acp-params': params },
+        body: JSON.stringify({ tab, storeId: acct, associateProgramId: 1 })
+      });
+      if (!r.ok || /\/ap\/|signin/i.test(r.url)) return null;
+      const t = await r.text();
+      return /Creator Rewards|promotion/i.test(t) ? t : null;
+    } catch (e) { console.warn(`[affilyatics] Creator Rewards, ${tab} tab:`, e.message); return null; }
+  };
+  // "Current" is asked for by name: the page can open on another tab (seen 2026-12-01: it opened on "Upcoming").
+  const currentTab = await readTab('Current');
+  const endedTab = await readTab('Ended');
+  const read = currentTab === null ? [] : parseRewardCards(currentTab, 'current');
+  const thisMonth = todayIn('US').slice(0, 7);
+  if (!read.some((m) => m.month === thisMonth)) read.push(...parseRewardCards(html, 'current').filter((m) => m.month === thisMonth));   // the page's own cards, for this month only
+  if (endedTab !== null) read.push(...parseRewardCards(endedTab, 'ended'));
+  // offers that need enrolling: the current tab every time, the Upcoming tab at most every 30 min
   try {
     const { rewardsOffers = {} } = await chrome.storage.local.get('rewardsOffers');
     let memo = rewardsOffers[acct];
     if (!memo || Date.now() - memo.at > 30 * 60000) {
       let up = memo ? memo.up : null;
-      if (path && params) {
-        const u = await pageRequest(BASE + path.replace(/\/?$/, '/') + 'switchTab', {
-          method: 'POST', credentials: 'include',
-          headers: { Accept: 'text/html, */*; q=0.01', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'x-amz-acp-params': params },
-          body: JSON.stringify({ tab: 'Upcoming', storeId: acct, associateProgramId: 1 })
-        });
-        if (u.ok) up = parseRewardOffer(await u.text(), 'Upcoming');
-      }
+      const upcomingTab = await readTab('Upcoming');
+      if (upcomingTab !== null) up = parseRewardOffer(upcomingTab, 'Upcoming');
       memo = { at: Date.now(), up: up || null };
-      rewardsOffers[acct] = memo; await chrome.storage.local.set({ rewardsOffers });
+      await oneAtATime(async () => {
+        const all = (await chrome.storage.local.get('rewardsOffers')).rewardsOffers || {};
+        all[acct] = memo; await chrome.storage.local.set({ rewardsOffers: all });
+      });
     }
-    await detectEnroll(acct, [parseRewardOffer(html, 'Current'), memo.up].filter(Boolean));
+    if (currentTab !== null) await detectEnroll(acct, [parseRewardOffer(currentTab, 'Current'), memo.up].filter(Boolean));
   } catch (e) { console.warn('[affilyatics] enrollment check failed:', e.message); }
-  detectRewards(acct, hit, months);
-  rewardsMonths[acct] = { at: Date.now(), months };
-  await chrome.storage.local.set({ rewardsMonths });
+  const months = await saveRewardMonths(acct, read, currentTab !== null && endedTab !== null);
   await persistNotify();
   return months;
 }
+
+// What was saved is never forgotten: a month that is missing from one reading (a failed or short answer) stays, so it does not
+// vanish from the totals and does not come back later looking new. `complete` = both tabs were read. Alerts start only after
+// one complete reading: it is what later readings are compared with. (Records from older versions have no `base`: they count.)
+const saveRewardMonths = (acct, read, complete) => oneAtATime(async () => {
+  const all = (await chrome.storage.local.get('rewardsMonths')).rewardsMonths || {};
+  const prev = all[acct];
+  const hasBase = !!prev && prev.base !== false;
+  const byMonth = new Map(((prev && prev.months) || []).map((m) => [m.month, m]));
+  for (const m of read) byMonth.set(m.month, m);
+  const months = [...byMonth.values()].sort((a, b) => (a.month < b.month ? 1 : -1));
+  detectRewards(acct, hasBase ? prev : null, months);
+  all[acct] = { at: Date.now(), months, base: hasBase || complete };
+  await chrome.storage.local.set({ rewardsMonths: all });
+  return months;
+});
 
 // A month's bonus counts toward a period when the period covers the whole month
 // (the current month counts month-to-date). It is placed on the month's last day (today for the current month).
@@ -690,11 +723,21 @@ async function guardDays(t, res, range) {
 function detectRewards(acct, prev, months) {
   if (!prev) return; // baseline
   const was = Object.fromEntries((prev.months || []).map((m) => [m.month, m.bonus]));
+  const thisMonth = todayIn('US').slice(0, 7);
+  const lastMonth = addDays(`${thisMonth}-01`, -1).slice(0, 7);
   for (const m of months) {
     if (!m.bonus) continue;
     const before = was[m.month] || 0;
     if (m.bonus <= before) continue;
     const [y, mo] = m.month.split('-').map(Number);
+    if (m.month !== thisMonth) {
+      // a finished month is history. The only news: Amazon raised the bonus of last month after we had seen it.
+      if (m.month === lastMonth && m.month in was) {
+        pushEvent('rewards', `Creator Rewards: ${MONTHS[mo - 1]} ${y} bonus updated (${money(m.bonus, 'USD')})`,
+          `${MONTHS[mo - 1]} ${y} · Bonus ${money(before, 'USD')} → ${money(m.bonus, 'USD')} · ${acct}`, { loc: 'US', acct, cur: 'USD', amount: m.bonus - before });
+      }
+      continue;
+    }
     const tiers = m.tiers || [];
     // which tier is this? (the one whose bonus matches; else the highest tier the shipped revenue reaches)
     let idx = tiers.findIndex((t) => t.bonus === m.bonus);

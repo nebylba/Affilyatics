@@ -531,6 +531,7 @@ const PATTERNS = [
   [/^Bonus this month: (.+)$/, ['Bonus du mois : $1', 'Bonus diesen Monat: $1', 'Bonos del mes: $1']],
   [/^Creator Connections this month: (.+)$/, ['Creator Connections du mois : $1', 'Creator Connections diesen Monat: $1', 'Creator Connections del mes: $1']],
   [/^Creator Rewards: tier (\d+) of (\d+) reached \((.+)\)$/, ['Creator Rewards : palier $1 sur $2 atteint ($3)', 'Creator Rewards: Stufe $1 von $2 erreicht ($3)', 'Creator Rewards: nivel $1 de $2 alcanzado ($3)']],
+  [/^Creator Rewards: (.+) bonus updated \((.+)\)$/, ['Creator Rewards : bonus de $1 mis à jour ($2)', 'Creator Rewards: Bonus für $1 aktualisiert ($2)', 'Creator Rewards: bono de $1 actualizado ($2)']],
   [/^Creator Rewards: (.+) bonus (.+)$/, ['Creator Rewards : bonus $1 de $2', 'Creator Rewards: Bonus $1: $2', 'Creator Rewards: bono de $1: $2']],
   [/^Up (.+): a higher tier was reached$/, ['+$1 : palier supérieur atteint', 'Plus $1: höhere Stufe erreicht', 'Sube $1: nivel superior alcanzado']],
   [/^Bonus (.+ → .+|\$[\d.,]+)$/, ['Bonus $1', 'Bonus $1', 'Bono $1']],
