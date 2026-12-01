@@ -40,6 +40,18 @@ shown the range response, replacing its stored copy of the day with the gap.
 
 Constants: `HOLD_RECENT_DAYS = 7`, `HOLD_MAX_MS = 72 h`, `LEDGER_KEEP_DAYS = 14`.
 
+## Long reports drop the newest day (measured 2026-12-01)
+
+On the main US account, UK and DE data: every request that **started 30 days back or more** had no Nov 30, while requests
+starting 29 days back or less (and single-day queries) had it (UK 82 clicks, DE 3). It was the start date that mattered,
+not the end date. US data was not affected at that time. The cause on Amazon's side is unknown. The 90-day `pending`
+request therefore raised false "report is missing" alerts.
+
+`dayChunks` (shared.js) cuts a request that starts more than 28 days back and reaches the last 14 days into the older
+dates plus those 14 days on their own, so the guard only ever judges a recent day from a short request. Checked the same
+day against week-by-week requests (UK, DE, US; 90 days and one month): identical on every day. Only the daily summary is
+cut this way; the tracking-ID, category and product tables were not checked.
+
 ## Limits
 
 - Only a day that **vanishes completely** is caught. Amazon lowering a day's numbers is accepted as is (returns and

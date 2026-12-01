@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 let failures = 0;
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra ? ' ' + extra : ''}`); if (!ok) failures++; };
 
-function makeWorld({ signedOut = false, plan = 'pro', failAll = false, preset = {} } = {}) {
+function makeWorld({ signedOut = false, plan = 'pro', failAll = false, preset = {}, silent = null } = {}) {   // silent(url) = Amazon never answers it
   const store = { ...preset }, session = {}, requests = [], history = [], listeners = [];
   const area = (bag) => ({
     async get(keys) { const list = keys == null ? Object.keys(bag) : Array.isArray(keys) ? keys : [keys]; return Object.fromEntries(list.filter((k) => k in bag).map((k) => [k, JSON.parse(JSON.stringify(bag[k]))])); },
@@ -29,6 +29,7 @@ function makeWorld({ signedOut = false, plan = 'pro', failAll = false, preset = 
     const u = new URL(url);
     if (u.host.endsWith('affilyatics.com') || u.host.includes('googleapis')) return { ok: false, status: 503, url, json: async () => ({}), text: async () => '' };
     requests.push(url);
+    if (silent && silent(url)) return new Promise((_, no) => { if (init && init.signal) init.signal.addEventListener('abort', () => no(init.signal.reason)); });
     await new Promise((r) => setTimeout(r, 3));
     if (u.host !== 'affiliate-program.amazon.com') return { type: 'opaqueredirect', ok: false, status: 0, url };
     if (signedOut) return reply('sign in', 'https://www.amazon.com/ap/signin');
@@ -42,7 +43,7 @@ function makeWorld({ signedOut = false, plan = 'pro', failAll = false, preset = 
   const future = new Date(Date.now() + 86400000).toISOString();
   const license = (p) => ({ account: { token: 't', exp: Date.now() + 86400000, email: 'a@b.test' }, ent: p === 'pro' ? { plan: 'pro', source: 'license', validUntil: future } : { plan: 'free' }, checkedAt: Date.now() });
   store.license = license(plan);
-  const ctx = vm.createContext({ chrome, fetch, console: { log() {}, warn() {}, error: console.error }, URL, URLSearchParams, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, crypto: globalThis.crypto, TextEncoder, TextDecoder, atob, btoa, Intl, navigator: { language: 'en-US' } });
+  const ctx = vm.createContext({ chrome, fetch, console: { log() {}, warn() {}, error: console.error }, URL, URLSearchParams, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, crypto: globalThis.crypto, AbortSignal, AbortController, TextEncoder, TextDecoder, atob, btoa, Intl, navigator: { language: 'en-US' } });
   ctx.self = ctx;
   ctx.importScripts = (...files) => files.forEach((f) => vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), ctx, { filename: f }));
   vm.runInContext(fs.readFileSync(path.join(root, 'background.js'), 'utf8'), ctx, { filename: 'background.js' });
@@ -115,6 +116,52 @@ const REQ = { period: 'month', locales: ['US', 'GB', 'DE'], dims: ['day', 'conne
     check('signing in with a Pro plan shows the loading screen once', runs === 1, `(started ${runs}x)`);
     check('and it loads as Pro from the start', w.history.filter((s) => s.first && s.first.stage !== 'stores').every((s) => s.first.pro) && !!w.store.firstLoad);
     check('the plan is not asked twice', asked === 1, `(asked ${asked}x)`);
+  }
+  const within = (ms, p) => Promise.race([p.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]);
+  const quick = (w, ms = 60) => vm.runInContext(`NET_TIMEOUT_MS = ${ms}`, w.ctx);
+  // 7. one report that Amazon never answers: the load still finishes
+  {
+    let once = true;
+    const w = makeWorld({ silent: (u) => once && u.includes('/reporting/table') && !(once = false) });
+    quick(w);
+    check('one unanswered request: the first load still finishes', await within(8000, w.load({ ...REQ })) && !!w.store.firstLoad);
+  }
+  // 8. Amazon stops answering reports: an error with "Try again", and trying again works
+  {
+    let down = true;
+    const w = makeWorld({ silent: (u) => down && u.includes('.com/reporting/') });
+    quick(w);
+    const ended = await within(8000, w.load({ ...REQ }));
+    check('Amazon silent: the load ends with a message', ended && w.store.status.first?.stage === 'error' && /not answering/.test(w.store.status.first.message), JSON.stringify(w.store.status.first));
+    check('Amazon silent: it stops after 3 reports', w.requests.filter((u) => u.includes('.com/reporting/')).length === 3, `(${w.requests.filter((u) => u.includes('.com/reporting/')).length})`);
+    down = false;
+    check('Try again then finishes the first load', await within(8000, w.load({ ...REQ, force: true })) && !!w.store.firstLoad);
+  }
+  // 9. a silent country site does not count as "no account there"
+  {
+    const w = makeWorld({ silent: (u) => u.startsWith('https://partnernet.amazon.de') });
+    quick(w);
+    await within(8000, w.load({ ...REQ }));
+    check('silent country site: load finishes and the site is asked again later', !!w.store.firstLoad && !w.store.sitesProbed?.DE);
+  }
+  // 10. existing account signing in, Chrome never answers the push registration and our server never answers
+  {
+    const w = makeWorld();
+    w.store.license = { account: w.license('pro').account };
+    w.ctx.chrome.gcm = { register() {}, onMessage: { addListener() {} } };
+    vm.runInContext('PLAN_WAIT_MS = 300', w.ctx);
+    const p = w.load({ ...REQ });
+    await new Promise((r) => setTimeout(r, 100));
+    check('waiting for the plan: progress is already recorded', w.store.status.first?.stage === 'stores' && !!w.store.status.first.at);
+    check('push registration and plan never answer: the load still finishes', await within(12000, p) && !!w.store.firstLoad);
+  }
+  // 11. the counts of finished lines never change
+  {
+    const w = makeWorld();
+    await w.load({ ...REQ });
+    const seen = (k) => [...new Set(w.history.filter((s) => s.first && s.first[k] !== undefined).map((s) => JSON.stringify(s.first[k])))];
+    check('main-account store count is given once', seen('stores').length === 1, seen('stores').join(' '));
+    check('extra stores and totals are given separately', seen('extra').length === 1 && seen('totals').length === 1, `${seen('extra')} ${seen('totals')}`);
   }
   console.log(failures ? `${failures} FAILED` : 'all passed');
   process.exit(failures ? 1 : 0);

@@ -109,8 +109,33 @@ const pad2 = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 
-// -> ['YYYY-MM-DD', 'YYYY-MM-DD'] in local time
-function rangeFor(id, now = new Date()) {
+// ---- Amazon's calendar --------------------------------------------------------------------------------
+// A report day is a day on Amazon's side, never the day on this computer: each Associates site has its own "Today"
+// (checked 2026-11-30 in the sites' date pickers: US = Pacific, UK = London, France and Germany = Central Europe).
+// The other time zones below were NOT checked. Canada is kept on Pacific on purpose: if Amazon.ca is further east, we are
+// only a few hours late, and never ask for a day that has not started.
+const AMAZON_TZ = {
+  US: 'America/Los_Angeles', CA: 'America/Los_Angeles', GB: 'Europe/London', IE: 'Europe/Dublin',
+  FR: 'Europe/Paris', DE: 'Europe/Berlin', IT: 'Europe/Rome', ES: 'Europe/Madrid', NL: 'Europe/Amsterdam', BE: 'Europe/Brussels',
+  SE: 'Europe/Stockholm', PL: 'Europe/Warsaw', TR: 'Europe/Istanbul', EG: 'Africa/Cairo', SA: 'Asia/Riyadh', AE: 'Asia/Dubai',
+  IN: 'Asia/Kolkata', SG: 'Asia/Singapore', JP: 'Asia/Tokyo', AU: 'Australia/Sydney', BR: 'America/Sao_Paulo', MX: 'America/Mexico_City'
+};
+const tzFormats = {};
+// 'YYYY-MM-DD' on that country's Associates site (a country we do not know counts as the US)
+function todayIn(loc, now = new Date()) {
+  const tz = AMAZON_TZ[loc] || AMAZON_TZ.US;
+  const f = (tzFormats[tz] ||= new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  const p = Object.fromEntries(f.formatToParts(now).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+}
+// One view mixes several countries but has one date range: it follows the country that is furthest behind, so it never moves
+// to a new day (or month) before all of them have, and a total never mixes two months.
+const todayFor = (locales, now = new Date()) => (locales && locales.length ? locales : ['US']).map((l) => todayIn(l, now)).sort()[0];
+const addDays = (s, n) => { const d = parseYmd(s); return ymd(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)); };
+
+// -> ['YYYY-MM-DD', 'YYYY-MM-DD']. `today` = Amazon's current day (todayFor / todayIn).
+function rangeFor(id, today = todayFor()) {
+  const now = parseYmd(today);
   const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
   const D = (yy, mm, dd) => new Date(yy, mm, dd);
   const T = D(y, m, d), q = Math.floor(m / 3);
@@ -143,6 +168,17 @@ function splitRange([s, e], maxDays = 90) {
     cur = new Date(to.getFullYear(), to.getMonth(), to.getDate() + 1);
   }
   return out;
+}
+
+// Amazon can leave the newest day out of a report that starts far back (checked 2026-12-01 on UK and DE data: every request
+// starting 30 days back or more had no Nov 30, requests starting 29 days back or less had it). So a request that starts more
+// than OLD_START_DAYS back and reaches the recent days is cut in two: the older dates, and the last RECENT_TAIL_DAYS days on
+// their own. The two parts never overlap, so nothing is counted twice.
+const OLD_START_DAYS = 28, RECENT_TAIL_DAYS = 14;
+function dayChunks([s, e], today) {
+  const tail = addDays(today, 1 - RECENT_TAIL_DAYS);
+  if (s >= addDays(today, -OLD_START_DAYS) || e < tail) return splitRange([s, e]);
+  return [...splitRange([s, addDays(tail, -1)]), [tail, e]];
 }
 
 function listDays([s, e]) {

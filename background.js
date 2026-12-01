@@ -25,7 +25,7 @@ const CTX_MAX_AGE_MIN = 20;    // reuse login tokens this long (also refreshed w
 const DISCOVERY_MIN = 360;     // store/country discovery cache
 const RATES_MIN = 720;         // exchange rates: asked from our server at most every 12 h (it updates them once a day)
 const SITES_MIN = 1440;        // re-read the country list and re-check countries without an account (24 h)
-const CACHE_VERSION = 2;       // entries written by an older layout are treated as stale
+const CACHE_VERSION = 3;       // entries written by an older layout are treated as stale (3: Amazon's calendar, recent days asked on their own)
 let DUE_MIN = FEATURES.pro.autoRefreshMin - 0.5;   // minutes before day/rewards data is due again; set from the plan in load()
 
 const METRICS = 'clicks,total_ordered_items,total_ordered_revenue,shipped_items,returned_items,total_revenue,total_earnings';
@@ -85,6 +85,17 @@ async function refreshRates(force = false) {
 }
 chrome.storage.local.get('rates').then((st) => { if (st.rates) applyRates(st.rates); }).catch(() => {});
 
+// ---- time limit: a request that Amazon never answers must not stop everything ----------------------------------------
+// API requests go one at a time, so a single silent one used to block the queue, the first load and every later load for good.
+let NET_TIMEOUT_MS = 30000;
+const SLOW_LIMIT = 3;          // this many reports in a row without an answer: stop and say so
+class SlowError extends Error {}
+const isSlow = (e) => !!e && (e instanceof SlowError || e.name === 'TimeoutError' || e.name === 'AbortError');
+async function netFetch(url, init) {
+  try { return await fetch(url, { ...init, signal: AbortSignal.timeout(NET_TIMEOUT_MS) }); }     // the limit covers reading the answer too
+  catch (e) { throw isSlow(e) ? new SlowError('Amazon did not answer in time') : e; }
+}
+
 // ---- one-at-a-time request queue; the pause between requests only grows after an HTTP 429 -----
 let chain = Promise.resolve();
 let lastCall = 0;
@@ -100,7 +111,7 @@ function gate(fn) {
 }
 async function request(url, init) {
   for (let attempt = 0; ; attempt++) {
-    const res = await gate(() => fetch(url, init));
+    const res = await gate(() => netFetch(url, init));
     if (res.status === 429) {
       gap = Math.min(gap + 300, 1500); okStreak = 0;
       if (attempt < 4) { await sleep(1500 * 2 ** attempt); continue; }
@@ -112,7 +123,7 @@ async function request(url, init) {
 // HTML pages are fetched outside the one-at-a-time API queue (they can run in parallel), with their own 429 retry.
 async function pageRequest(url, init) {
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, init);
+    const res = await netFetch(url, init);
     if (res.status === 429 && attempt < 3) { await sleep(1000 * 2 ** attempt); continue; }
     return res;
   }
@@ -132,6 +143,8 @@ async function fetchContext(storeId, base = BASE) {
   const res = await pageRequest(url, { credentials: 'include', headers: { Accept: 'text/html' }, ...(base !== BASE ? { redirect: 'manual' } : {}) });
   if (res.type === 'opaqueredirect') throw new AuthError('Not signed in to Amazon Associates');
   if (/\/ap\/|signin/i.test(res.url) || res.status === 401) throw new AuthError('Not signed in to Amazon Associates');
+  // signed in, but Amazon shows its agreement instead of the reports: that is not "signed out"
+  if (/\/operating-agreement\//i.test(res.url)) throw new Error(`Amazon asks you to accept its operating agreement for ${storeId || 'your account'}`);
   if (!res.ok) throw new Error(`Page HTTP ${res.status}`);
   const html = await res.text();
   const psTag = html.match(/<[^>]*id="pageState"[^>]*>/);
@@ -254,7 +267,10 @@ async function discoverAll(settings, req, pro = true, onProgress = null) {
     const prevOn = (base) => (st.accounts || []).filter((a) => a.base === base);
     for (const code of codes) {
       const base = countrySites.sites[code], r = results[code], was = probed[code];
-      if (!r) { for (const a of prevOn(base)) accounts.push(a); continue; }               // not checked this time: keep what we knew
+      if (!r || (r.e && isSlow(r.e))) {                        // not checked, or no answer in time: keep what we knew, ask again next time
+        for (const a of prevOn(base)) if (!accounts.some((x) => x.id === a.id)) accounts.push(a);
+        continue;
+      }
       if (r.v) {
         probed[code] = { at: now, ok: true };
         const ps = r.v.ps;
@@ -312,7 +328,7 @@ async function summaryChunk(ctx, acct, loc, type, [start, end], extra = {}) {
 async function fetchDay(ctx, acct, loc, range) {
   const rows = [];
   let lu = null;
-  for (const ch of splitRange(range)) {
+  for (const ch of dayChunks(range, todayIn(loc))) {          // the recent days are asked on their own (see dayChunks)
     const { records, lu: l } = await summaryChunk(ctx, acct, loc, 'earning', ch);
     lu = l || lu;
     for (const r of records) rows.push({
@@ -513,7 +529,7 @@ async function fetchRewardMonths(acct, fresh) {
 // A month's bonus counts toward a period when the period covers the whole month
 // (the current month counts month-to-date). It is placed on the month's last day (today for the current month).
 async function fetchRewards(acct, [s, e], fresh) {
-  const today = ymd(new Date());
+  const today = todayIn('US');
   const rows = [];
   for (const m of await fetchRewardMonths(acct, fresh)) {
     if (!m.bonus) continue;
@@ -528,16 +544,16 @@ async function fetchRewards(acct, [s, e], fresh) {
 
 // ---- when is an entry due? ------------------------------------------------------------------------
 // Current periods follow Amazon's own "last_updated": data unchanged for hours is checked less often.
-function dueAfterMs(dim, e, range) {
+function dueAfterMs(dim, e, range, loc) {
   const MIN = 60000;
-  const current = range[1] >= ymd(new Date());
+  const current = range[1] >= todayIn(loc);
   if (dim === 'rewards') return DUE_MIN * MIN;
   if (dim === 'connections') return (current ? 360 : 720) * MIN;
   if (!current) return 60 * MIN;
   if (dim !== 'day') return 10 * MIN;                       // tag / category / product tables
   return DUE_MIN * MIN;                                      // Pro: every 5-minute alarm (quiet ones too); Free: about every 30 minutes
 }
-const isFresh = (dim, e, range) => !!e && e.v === CACHE_VERSION && e.range[0] === range[0] && e.range[1] === range[1] && Date.now() - e.at < dueAfterMs(dim, e, range);
+const isFresh = (dim, e, range, loc) => !!e && e.v === CACHE_VERSION && e.range[0] === range[0] && e.range[1] === range[1] && Date.now() - e.at < dueAfterMs(dim, e, range, loc);
 const hasActivity = (rows) => rows.some((r) => r.clicks || r.ordered || r.shipped || r.earnings || r.orderedRevenue || r.bounty || r.bonus);
 
 // Daily data for a period that lies inside another, already fresh period of the same store+country
@@ -548,7 +564,7 @@ function deriveFromWider(cache, acct, loc, dim, range) {
   const prefix = `${acct}|${loc}|`, suffix = `|${dim}`;
   let best = null;
   for (const [k, e] of Object.entries(cache)) {
-    if (!k.startsWith(prefix) || !k.endsWith(suffix) || !isFresh(dim, e, e.range)) continue;
+    if (!k.startsWith(prefix) || !k.endsWith(suffix) || !isFresh(dim, e, e.range, loc)) continue;
     if (e.range[0] <= range[0] && e.range[1] >= range[1] && (!best || e.at > best.at)) best = e;
   }
   if (!best) return null;
@@ -591,7 +607,7 @@ async function detectDay(t, rows, range) {
   if (!prev) {
     // a new month for a store+country we already follow: everything in it is new (only in its first days)
     const followed = Object.keys(snaps).some((k) => k !== key && k.startsWith(`${t.acct}|${t.loc}|`) && !k.endsWith('|conn'));
-    if (followed && new Date().getDate() <= 3) base = [0, 0, 0, 0, 0];
+    if (followed && Number(todayIn(t.loc).slice(8)) <= 3) base = [0, 0, 0, 0, 0];
   }
   if (!base) return;
   const d = tot.map((v, i) => v - base[i]);
@@ -624,7 +640,7 @@ const HOLD_RECENT_DAYS = 7, HOLD_MAX_MS = 72 * 3600e3, LEDGER_KEEP_DAYS = 14;
 const LEDGER_FIELDS = ['clicks', 'ordered', 'shipped', 'returned', 'orderedRevenue', 'revenue', 'earnings', 'bounty', 'bonus'];
 const prettyDay = (d) => parseYmd(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const siteUrl = (loc) => (SEPARATE_SITES[loc] || 'https://affiliate-program.amazon.com') + '/p/reporting/earnings';
-const daysAgo = (n) => ymd(new Date(Date.now() - n * 86400000));
+const daysAgo = (n, loc) => addDays(todayIn(loc), -n);     // on that country's own calendar
 
 async function guardDays(t, res, range) {
   if (!(await isPro())) return;                              // Free shows Amazon's report exactly as it comes
@@ -634,7 +650,7 @@ async function guardDays(t, res, range) {
   const rows = res.rows;
   const byDay = new Map(rows.map((r) => [r.name, r]));
   const cur = LOCALES[t.loc].cur, cc = LOCALES[t.loc].short;
-  const minDay = daysAgo(HOLD_RECENT_DAYS), now = Date.now();
+  const minDay = daysAgo(HOLD_RECENT_DAYS, t.loc), now = Date.now();
   let dirty = false;
   // 1. remember what Amazon shows for recent days
   for (const r of rows) {
@@ -649,7 +665,7 @@ async function guardDays(t, res, range) {
   // 2. recent days we knew that this response no longer contains
   for (const [day, e] of Object.entries(L)) {
     if (day < range[0] || day > range[1]) continue;
-    if (day < daysAgo(LEDGER_KEEP_DAYS)) { delete L[day]; dirty = true; continue; }
+    if (day < daysAgo(LEDGER_KEEP_DAYS, t.loc)) { delete L[day]; dirty = true; continue; }
     const got = byDay.get(day);
     if (got && hasData(got)) continue;
     if (day < minDay) continue;
@@ -667,7 +683,7 @@ async function guardDays(t, res, range) {
     dirty = true;
   }
   // 3. clear holds Amazon already settled (a day that is no longer in the ledger is simply not patched)
-  for (const k of Object.keys(L)) if (k < daysAgo(LEDGER_KEEP_DAYS)) { delete L[k]; dirty = true; }
+  for (const k of Object.keys(L)) if (k < daysAgo(LEDGER_KEEP_DAYS, t.loc)) { delete L[k]; dirty = true; }
   if (dirty) await chrome.storage.local.set({ ledger });
 }
 
@@ -774,6 +790,7 @@ async function runFetch(t, range) {
 // the tracking-ID / category / product tables and the 90 days behind "pending shipments". So nothing appears piece by piece.
 // While it runs, no other load may supersede it. `firstLoad` in storage = it has been done.
 let firstRunning = false;
+let PLAN_WAIT_MS = 20000;      // how long the first load waits to hear which plan the account has
 const FIRST_STAGE = (t) => (t.pending ? 'history' : (t.dim === 'tag' || t.dim === 'cat' || t.dim === 'product') ? 'sales' : 'numbers');
 const FIRST_ORDER = { numbers: 0, sales: 1, history: 2 };
 async function needsFirstLoad() {
@@ -791,23 +808,26 @@ async function load(req) {
   if (firstRunning) return;
   firstRunning = true;
   let again = false;
+  // Chrome may stop an idle background worker; using one of its functions now and then keeps it up while the first load runs
+  const awake = setInterval(() => { try { chrome.runtime.getPlatformInfo?.(() => {}); } catch (_) { /* not important */ } }, 20000);
   try {
     await chrome.storage.local.set({ firstPending: true });
+    await setStatus({ first: { stage: 'stores', at: Date.now(), startedAt: Date.now() } });      // something to watch from the first second
     // Right after signing in, the account is stored a moment before the server has said which plan it has. Wait for that
     // answer: loading as Free and then again as Pro showed the whole loading screen twice. (No answer: carry on as stored.)
     if (!lic.ent) {
-      try { await (planFetch || licenseSync('status')); } catch (_) { /* the usual checks will ask again */ }
+      try { await Promise.race([planFetch || licenseSync('status'), sleep(PLAN_WAIT_MS)]); } catch (_) { /* the usual checks will ask again */ }
       lic = await getLicense();
-      if (!accountOk(lic)) return runLoad(req, null);          // the account was refused: back to the sign-in screen
+      if (!accountOk(lic)) { await setStatus({ first: null }); return runLoad(req, null); }        // the account was refused: back to the sign-in screen
     }
     const plan = planOf(lic);
-    const first = { stage: 'stores', pro: plan === 'pro', stores: 0, countries: 0, sites: null, stages: {}, loc: null, at: Date.now(), startedAt: Date.now() };
+    const first = { stage: 'stores', pro: plan === 'pro', sites: null, stages: {}, loc: null, at: Date.now(), startedAt: Date.now() };
     const dims = plan === 'pro' ? ['day', 'connections', 'rewards', 'tag', 'cat', 'product'] : ['day', 'connections', 'rewards', 'tag'];
     const ok = await runLoad({ ...req, force: false, dims: [...new Set([...(req.dims || []), ...dims])] }, first);
     const planNow = planOf(await getLicense());
     if (ok && planNow !== plan) again = true;                // the trial or a purchase arrived while we were loading
     else if (ok) { await chrome.storage.local.set({ firstLoad: { at: Date.now() }, firstPending: false }); await setStatus({ first: null }); }
-  } finally { firstRunning = false; }
+  } finally { firstRunning = false; clearInterval(awake); }
   if (again) return load(req);
 }
 
@@ -843,6 +863,8 @@ async function runLoad(req, first) {
     const { accounts, siteErrors } = await discoverAll(settings, req, pro, first ? (p) => report(p.sites ? { stage: 'sites', sites: p.sites } : { stores: p.stores }) : null);
     await chrome.storage.local.set({ accounts });
     await setStatus({ siteErrors: { ...siteErrors } });
+    // each line of the loading screen keeps its own count: stores on the main account, then the extra ones from other country sites
+    if (first) { const main = accounts.filter((a) => a.base === BASE).length; await report({ stores: main, extra: accounts.length - main }); }
     const siteBase = (loc) => accounts.find((a) => a.base !== BASE && (a.locales || []).includes(loc))?.base || allSites()[loc];
     for (const loc of new Set([...Object.keys(siteErrors), ...accounts.filter((a) => a.base !== BASE).flatMap((a) => a.locales || [])])) {
       if (!siteBase(loc) || !LOCALES[loc]) continue;
@@ -864,7 +886,9 @@ async function runLoad(req, first) {
     const accts = accounts.filter((a) => (pro || a.id === freeStore) && (!settings.accounts || settings.accounts.includes(a.id)) && (!req.accounts || req.accounts.includes(a.id)));   // Free: the main Associates site only   // req.accounts: the dashboard is looking at one store only
 
     const okRange = (r) => Array.isArray(r) && r.length === 2 && r.every((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)) && r[0] <= r[1] && r[0] >= '2010-01-01';
-    const range = req.period === 'custom' && okRange(req.range) ? req.range : rangeFor(req.period === 'custom' ? 'month' : req.period);
+    // "today" is Amazon's, from the calendar of the countries on screen (req.calendar: when more countries are fetched than shown)
+    const today = todayFor(req.calendar && req.calendar.length ? req.calendar : req.locales);
+    const range = req.period === 'custom' && okRange(req.range) ? req.range : rangeFor(req.period === 'custom' ? 'month' : req.period, today);
     // legacy name: "income" = daily numbers (bounties/bonus) + Creator Connections
     const wanted = new Set(req.dims.flatMap((d) => (d === 'income' ? ['day', 'connections'] : [d])));
     const tasks = [];
@@ -878,16 +902,16 @@ async function runLoad(req, first) {
         // Refresh = re-check the numbers you look at. Quiet countries (checked hourly) and slow data
         // (Creator Rewards / Connections) are only re-downloaded when they are due.
         const forced = req.force && (dim === 'day' || dim === 'rewards' || dim === 'tag' || dim === 'tagday' || dim === 'cat' || dim === 'product'); // Refresh = everything, quiet countries included
-        if (!forced && !isFresh(dim, e, range)) {
+        if (!forced && !isFresh(dim, e, range, loc)) {
           const d = deriveFromWider(cache, a.id, loc, dim, range);
           if (d) { cache[key] = d; derivedAny = true; continue; } // no request needed
         }
-        if (forced || !isFresh(dim, e, range)) tasks.push({ key, acct: a.id, base: a.base, loc, dim, force: !!forced });
+        if (forced || !isFresh(dim, e, range, loc)) tasks.push({ key, acct: a.id, base: a.base, loc, dim, force: !!forced });
       }
     }
     // Pending shipments card: always the trailing 90 days of daily numbers, whatever period is on screen
     // (kept under the pseudo period "pending"; derived from a wider cached range when possible, background priority).
-    const pRange = rangeFor('last90');
+    const pRange = rangeFor('last90', today);
     for (const loc of req.locales) for (const a of accts) {
       if (!a.locales.includes(loc)) continue;
       const key = `${a.id}|${loc}|pending|day`, e = cache[key];
@@ -906,7 +930,7 @@ async function runLoad(req, first) {
       const stages = {};
       for (const t of tasks) (stages[FIRST_STAGE(t)] ||= [0, 0])[1]++;
       const mine = accts.filter((a) => req.locales.some((l) => a.locales.includes(l)));
-      await report({ stage: 'numbers', stages, stores: mine.length, countries: new Set(mine.flatMap((a) => a.locales.filter((l) => req.locales.includes(l)))).size });
+      await report({ stage: 'numbers', stages, totals: { stores: mine.length, countries: new Set(mine.flatMap((a) => a.locales.filter((l) => req.locales.includes(l)))).size } });
     }
     // Slow-changing "background" work (Creator Connections) must not hold up the progress bar:
     // the dashboard counts as loaded once everything else is in. (The first load counts everything.)
@@ -915,7 +939,7 @@ async function runLoad(req, first) {
     await setStatus({ total: fgCount });
 
     const errors = [], deadBases = new Set();
-    let daysIn = 0;
+    let daysIn = 0, slowRow = 0, gaveUp = false;
     const newSiteErrors = { ...siteErrors };
     let done = 0, fetched = 0, settled = fgCount === 0;
     const settle = async () => {
@@ -927,6 +951,7 @@ async function runLoad(req, first) {
     };
 
     const execTask = async (t) => {
+      if (gaveUp) return;
       try {
         if (deadBases.has(t.base)) throw new AuthError('skip');
         const day = t.dim === 'connections' ? cache[`${t.acct}|${t.loc}|${req.period}|day`] : null;
@@ -949,6 +974,7 @@ async function runLoad(req, first) {
           entry.active = hasActivity(res.rows);
         }
         cache[t.key] = entry;
+        if (t.dim !== 'rewards') slowRow = 0;
         if (t.dim === 'day' && !t.pending) daysIn++;
         await chrome.storage.local.set({ cache });
       } catch (e) {
@@ -958,7 +984,10 @@ async function runLoad(req, first) {
           newSiteErrors[t.loc] = { message: `Not signed in to ${new URL(t.base).host}`, url: t.base };
           await setStatus({ siteErrors: newSiteErrors });
           await authAlert(`site:${t.loc}`, `Signed out of ${new URL(t.base).host}`, `${LOCALES[t.loc].label} data is paused. Sign in at ${new URL(t.base).host} to resume.`, t.base);
-        } else errors.push(e.message);
+        } else {
+          errors.push(e.message);
+          if (isSlow(e) && t.dim !== 'rewards' && ++slowRow >= SLOW_LIMIT) gaveUp = true;
+        }
       }
       if (first && my === gen) { const k = FIRST_STAGE(t); first.stages[k][0]++; await report({ stage: k, loc: t.loc }); }
       if (fg(t)) { done++; await setStatus({ done, errors: errors.slice(0, 5) }); if (done >= fgCount && !first) await settle(); }
@@ -971,9 +1000,10 @@ async function runLoad(req, first) {
     for (const k of new Set(apiTasks.map((t) => `${t.acct}\n${t.base}`))) { const [acct, base] = k.split('\n'); ctxFor(acct, base).catch(() => {}); }
     await Promise.all([
       Promise.all(rewardTasks.map((t) => (my === gen ? execTask(t) : null))),
-      (async () => { for (const t of apiTasks) { if (my !== gen) return; await execTask(t); } })()
+      (async () => { for (const t of apiTasks) { if (my !== gen || gaveUp) return; await execTask(t); } })()
     ]);
     if (my !== gen) return false;
+    if (gaveUp) throw new Error('Amazon is not answering. Please try again in a few minutes.');
     if (first && !daysIn && errors.length && tasks.some((t) => t.dim === 'day' && !t.pending)) throw new Error(errors[0]);   // no numbers at all: not "loaded"
     await report({ stage: 'done' });
     settled = false; // finalize once more so `updatedAt`/badge also reflect the background tail
@@ -1013,9 +1043,10 @@ async function prewarm() {
   if (firstRunning || (status?.loading && Date.now() - (status.startedAt || 0) < 120000)) return; // don't interrupt a popup-driven load
   const s = { ...DEFAULTS, ...(settings || {}) };
   const p = s.period === 'custom' ? 'month' : s.period;
-  await load({ period: p, locales: s.countries, dims: ['day', 'connections', 'rewards'], force: false });
+  const calendar = s.sel && s.sel.length ? s.sel : s.countries;     // same dates as the dashboard's country filter, so it finds this data
+  await load({ period: p, locales: s.countries, calendar, dims: ['day', 'connections', 'rewards'], force: false });
   // notifications compare this month's data, so it is always kept fresh even if another period is your default
-  if (p !== 'month') await load({ period: 'month', locales: s.countries, dims: ['day', 'connections'], force: false });
+  if (p !== 'month') await load({ period: 'month', locales: s.countries, calendar, dims: ['day', 'connections'], force: false });
 }
 // Earlier builds put "Sample alert" items in the bell: remove any left over.
 async function purgeDemoNotifications() {
@@ -1028,7 +1059,7 @@ async function purgeDemoNotifications() {
 // load, and not while you are on the dashboard. A dashboard that was open comes back afterwards, without taking focus.
 let planRequests = 0;                 // sign-in / plan requests from the dashboard that are still running
 async function safeToUpdate() {
-  if (planRequests > 0 || opening) return false;
+  if (planRequests > 0 || opening || firstRunning) return false;                           // (a first load can take minutes)
   const { license, status } = await chrome.storage.local.get(['license', 'status']);
   if (license?.pending && Date.now() - license.pending.at < 10 * 60000) return false;      // signing in on the web page
   if (status?.loading && Date.now() - (status.startedAt || 0) < 120000) return false;      // figures being downloaded

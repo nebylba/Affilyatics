@@ -59,7 +59,7 @@ stubbed `chrome.storage`. UI changes cannot be seen without loading the extensio
 
 - Colours are CSS variables `--s-<id>` per series in three palettes in `popup.css` (light, dark, auto-dark). Add new
   series to all three. Current notable ids: `clicks` (yellow), `pending` (orange), `conversion` (blue), `returned` (red).
-- Amazon's calendar days are **Pacific time**. The user may be in another zone; "today" differs for hours.
+- Report days are **Amazon's**, per site (US Pacific, UK London, FR/DE Central Europe). Never take "today" from the computer: use `todayIn(loc)` / `todayFor(locales)`. A view follows its country furthest behind.
 - Amazon's range report and single-day query can disagree for recent days (see AMAZON_REPORT_GAP.md). Never treat a
   vanished day as truth without the guard.
 - Money: always `fmtMoney(value, currency)`; never mix currencies (the one exception: the chart's "All currencies (~USD)" option converts at the rough `APPROX_USD` rates and every amount is marked with `~`); main currency big, others as small `+` amounts.

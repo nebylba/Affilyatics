@@ -100,7 +100,7 @@ const FB_ERR = { INVALID_LOGIN_CREDENTIALS: 'wrong_credentials', INVALID_PASSWOR
 async function fbCall(method, body) {
   if (!PLAN_CFG.firebase || !PLAN_CFG.firebase.apiKey) throw new Error('not_configured');
   let r, j;
-  try { r = await fetch(`https://identitytoolkit.googleapis.com/v1/${method}?key=${PLAN_CFG.firebase.apiKey}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'omit', cache: 'no-store' }); j = await r.json(); }
+  try { r = await fetch(`https://identitytoolkit.googleapis.com/v1/${method}?key=${PLAN_CFG.firebase.apiKey}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(15000) }); j = await r.json(); }
   catch (e) { throw new Error('network'); }
   if (!r.ok) { const m = (j.error && j.error.message) || ''; const k = Object.keys(FB_ERR).find((x) => m.startsWith(x)); throw new Error(k ? FB_ERR[k] : 'firebase_error'); }
   return j;
@@ -162,7 +162,11 @@ async function ensurePush() {
     if (!chrome.gcm || !PLAN_CFG.gcmSenderId) return null;
     const { pushId } = await chrome.storage.local.get('pushId');
     if (pushId) return pushId;
-    const id = await new Promise((res) => chrome.gcm.register([PLAN_CFG.gcmSenderId], (r) => res(chrome.runtime.lastError ? null : r)));
+    // Chrome sometimes never calls back (push blocked or unreachable), and every plan check waits for this: give it 5 seconds
+    const id = await new Promise((res) => {
+      const limit = setTimeout(() => res(null), 5000);
+      chrome.gcm.register([PLAN_CFG.gcmSenderId], (r) => { clearTimeout(limit); res(chrome.runtime.lastError ? null : r); });
+    });
     if (id) await chrome.storage.local.set({ pushId: id });
     return id || null;
   } catch (_) { return null; }

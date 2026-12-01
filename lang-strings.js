@@ -146,6 +146,13 @@ const STRINGS = {
   'Amazon does not report earnings or orders per day for a tag: those are only period totals, shown in the cards.': ['Amazon ne donne pas les revenus ni les commandes par jour pour un ID : seulement des totaux sur la période, affichés dans les cartes.', 'Je Tag liefert Amazon keine täglichen Einnahmen oder Bestellungen, nur Summen für den Zeitraum (in den Karten).', 'Amazon no da ganancias ni pedidos por día para un ID: solo totales del periodo, que ves en las tarjetas.'],
   'Loading…': ['Chargement…', 'Wird geladen…', 'Cargando…'],
   'No data for this period.': ['Aucune donnée sur cette période.', 'Keine Daten in diesem Zeitraum.', 'No hay datos en este periodo.'],
+  'Amazon shows no activity for these dates yet.': ['Amazon n’affiche pas encore d’activité pour ces dates.', 'Amazon zeigt für diese Daten noch keine Aktivität.', 'Amazon todavía no muestra actividad en estas fechas.'],
+  '1 store on your main account': ['1 boutique sur votre compte principal', '1 Shop in Ihrem Hauptkonto', '1 tienda en tu cuenta principal'],
+  'No other stores found there': ['Aucune autre boutique trouvée', 'Dort keine weiteren Shops gefunden', 'No hay más tiendas allí'],
+  '1 more store found there': ['1 boutique de plus trouvée', '1 weiterer Shop gefunden', '1 tienda más encontrada'],
+  'Amazon did not answer in time': ['Amazon n’a pas répondu à temps', 'Amazon hat nicht rechtzeitig geantwortet', 'Amazon no respondió a tiempo'],
+  'Amazon is not answering. Please try again in a few minutes.': ['Amazon ne répond pas. Réessayez dans quelques minutes.', 'Amazon antwortet nicht. Bitte versuchen Sie es in einigen Minuten erneut.', 'Amazon no responde. Vuelve a intentarlo en unos minutos.'],
+  'Its reports can run many hours behind.': ['Ses rapports peuvent avoir de nombreuses heures de retard.', 'Die Berichte können viele Stunden im Rückstand sein.', 'Sus informes pueden ir con muchas horas de retraso.'],
   'No activity for the tags you selected.': ['Aucune activité pour les ID choisis.', 'Keine Aktivität für die gewählten Tags.', 'Sin actividad en los ID elegidos.'],
   'No tracking-ID activity for this period.': ['Aucune activité par ID sur cette période.', 'Keine Tracking-ID-Aktivität in diesem Zeitraum.', 'Sin actividad por ID en este periodo.'],
   'No category data for this period.': ['Aucune donnée de catégorie sur cette période.', 'Keine Kategoriedaten in diesem Zeitraum.', 'Sin datos de categorías en este periodo.'],
@@ -430,6 +437,10 @@ const STRINGS = {
 };
 
 const PATTERNS = [
+  [/^(\d+) stores on your main account$/, ['$1 boutiques sur votre compte principal', '$1 Shops in Ihrem Hauptkonto', '$1 tiendas en tu cuenta principal']],
+  [/^(\d+) more stores found there$/, ['$1 boutiques de plus trouvées', '$1 weitere Shops gefunden', '$1 tiendas más encontradas']],
+  [/^Amazon asks you to accept its operating agreement for (.+)$/, ['Amazon vous demande d’accepter son contrat pour $1', 'Amazon bittet Sie, die Teilnahmebedingungen für $1 zu akzeptieren', 'Amazon te pide aceptar su acuerdo operativo para $1']],
+  [/^Last updated by Amazon: (.+)$/, ['Dernière mise à jour par Amazon : $1', 'Zuletzt von Amazon aktualisiert: $1', 'Última actualización de Amazon: $1']],
   // counts and times
   [/^([\d\s.,   ]+) clicks$/, ['$1 clics', '$1 Klicks', '$1 clics']],
   [/^1 item$/, ['1 article', '1 Artikel', '1 artículo']],

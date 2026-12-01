@@ -64,9 +64,10 @@ const isDark = () => { const t = rootEl().dataset.theme; return t ? t === 'dark'
 function applyTheme(t) { if (t === 'light' || t === 'dark') rootEl().dataset.theme = t; }
 const ICON_GEAR = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>';
 const ICON_BACK = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>';
-const todayStr = () => ymd(new Date());
+// "Today" on Amazon's side for the countries on screen, not on this computer (see todayFor in shared.js)
+const todayStr = () => todayFor(selLocales());
 // Range of the selected period (custom = the two date pickers).
-const curRange = () => (view.period === 'custom' && view.from && view.to ? [view.from, view.to] : rangeFor(view.period === 'custom' ? 'month' : view.period));
+const curRange = () => (view.period === 'custom' && view.from && view.to ? [view.from, view.to] : rangeFor(view.period === 'custom' ? 'month' : view.period, todayStr()));
 const isLoading = () => !!status.loading && Date.now() - (status.startedAt || 0) < 180000;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -821,6 +822,8 @@ function tableHTML(dayRows, cardRows) {
 let firstLoad = null;                 // storage `firstLoad`: set once the first load has finished
 let skipLoader = false;               // "open the dashboard anyway", offered only when something is stuck
 const STALL_MS = 45000;
+const NUDGE_MS = 20000;               // no progress for this long: ask for the load again (ignored while it is really running)
+let loaderSince = 0, nudgedAt = 0;
 const showLoader = () => signedIn() && !firstLoad && !skipLoader && !status.signedOut;
 const LOADER_STEPS = [
   { id: 'stores', title: 'Finding your stores', about: 'Reading the list from your Associates account' },
@@ -842,7 +845,7 @@ const stepWeight = { stores: 5, sites: 15, numbers: 45, sales: 20, history: 12, 
 // -> { steps: [{id, state: 'done'|'active'|'wait', detail}], percent }
 function loaderState(f) {
   const cur = (f && f.stage) || 'stores';
-  const pro = f ? f.pro : isProNow();
+  const pro = f && f.pro !== undefined ? f.pro : isProNow();
   const order = LOADER_STEPS.filter((x) => !(x.pro && !pro) && !(f && f.stages && Object.keys(f.stages).length && (x.id === 'sales' || x.id === 'history') && !f.stages[x.id]));
   const at = Math.max(0, order.findIndex((x) => x.id === cur));
   let got = 0, all = 0;
@@ -854,7 +857,10 @@ function loaderState(f) {
     let frac = state === 'done' ? 1 : 0, detail = x.about;
     if (x.id === 'sites' && f && f.sites && state === 'active') { frac = f.sites[1] ? f.sites[0] / f.sites[1] : 0; detail = `Checked ${f.sites[0]} of ${f.sites[1]} Amazon country sites`; }
     if (part && state !== 'done') { frac = part[1] ? part[0] / part[1] : 0; if (state === 'active') detail = `${part[0]} of ${part[1]} reports${f.loc && LOCALES[f.loc] ? ` · ${LOCALES[f.loc].label}` : ''}`; }
-    if (x.id === 'stores' && state === 'done' && f && f.stores) detail = `${f.stores} store${f.stores === 1 ? '' : 's'}${f.countries ? ` · ${f.countries} countr${f.countries === 1 ? 'y' : 'ies'}` : ''}`;
+    // a finished line shows its own result and never changes afterwards
+    if (x.id === 'stores' && state === 'done' && f && f.stores) detail = f.stores === 1 ? '1 store on your main account' : `${f.stores} stores on your main account`;
+    if (x.id === 'sites' && state === 'done' && f && f.extra !== undefined) detail = !f.extra ? 'No other stores found there' : f.extra === 1 ? '1 more store found there' : `${f.extra} more stores found there`;
+    if (x.id === 'numbers' && state === 'done' && f && f.totals) detail = `${f.totals.stores} store${f.totals.stores === 1 ? '' : 's'} · ${f.totals.countries} countr${f.totals.countries === 1 ? 'y' : 'ies'}`;
     got += frac * stepWeight[x.id]; all += stepWeight[x.id];
     return { ...x, state, detail };
   });
@@ -884,7 +890,12 @@ function drawLoader() {
   const pc = $('#bootpct'); if (pc) pc.textContent = percent + '%';
   const tip = $('#boottip'); if (tip) tip.textContent = LOADER_TIPS[Math.floor(Date.now() / 6000) % LOADER_TIPS.length];
   const failed = f && f.stage === 'error';
-  const stalled = !failed && !!(f && f.at && Date.now() - f.at > STALL_MS);
+  // The background worker may have been stopped by Chrome in the middle of the load: asking again restarts it from what is saved.
+  loaderSince ||= Date.now();
+  const quietFor = Date.now() - Math.max((f && f.at) || 0, loaderSince);
+  const silentFor = Date.now() - ((f && f.at) || loaderSince);
+  if (!failed && silentFor > NUDGE_MS && Date.now() - nudgedAt > NUDGE_MS) { nudgedAt = Date.now(); requestLoad(); }
+  const stalled = !failed && quietFor > STALL_MS;
   const al = $('#bootalert');
   if (al) {
     al.hidden = !(failed || stalled);
@@ -1225,7 +1236,7 @@ function periodDropdownHTML() {
   const row = (id, text, hint) => (id === 'custom' ? (isProNow() || FEATURES.free.customRange) : periodOk(id))
     ? `<button type="button" class="mi pi ${view.period === id ? 'sel' : ''}" role="option" aria-selected="${view.period === id}" data-pick="${id}"><span class="chk">${view.period === id ? '✓' : ''}</span><span>${text}</span><em class="muted small">${hint}</em></button>`
     : `<button type="button" class="mi pi locked" role="option" aria-disabled="true" data-lock="${id === 'custom' ? 'custom' : 'periods'}"><span class="chk"></span><span>${text}</span>${PRO_PILL}</button>`;
-  const items = PERIODS.map((p) => { const [a, b] = rangeFor(p.id); return row(p.id, p.label, rangeText(a, b, false)); }).join('') + row('custom', 'Custom range…', '');
+  const items = PERIODS.map((p) => { const [a, b] = rangeFor(p.id, todayStr()); return row(p.id, p.label, rangeText(a, b, false)); }).join('') + row('custom', 'Custom range…', '');
   const menu = view.perOpen ? `<div class="menu permenu" role="listbox" aria-label="Period">${items}</div>` : '';
   return `<div class="dd"><button type="button" class="ddsum" data-dd="period" aria-haspopup="listbox" aria-expanded="${view.perOpen}">${esc(label)} ${CHEVRON}</button>${menu}</div>`;
 }
@@ -1304,7 +1315,7 @@ function heldBannerHTML(dayRows) {
 }
 function heldDiagnostics(dayRows) {
   const f = (o) => (o ? `clicks ${o.clicks}, ordered ${o.ordered}, ordered revenue ${o.orderedRevenue}, shipped ${o.shipped}, returned ${o.returned}, revenue ${o.revenue}, earnings ${o.earnings}` : 'no row at all');
-  const lines = ['Affilyatics: Amazon report gap', `Checked: ${new Date().toISOString()} (browser time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}; Amazon's calendar days are Pacific time)`, ''];
+  const lines = ['Affilyatics: Amazon report gap', `Checked: ${new Date().toISOString()} (browser time zone ${Intl.DateTimeFormat().resolvedOptions().timeZone}; each Amazon site counts days in its own time zone)`, ''];
   for (const r of heldRows(dayRows)) {
     const o = r.held;
     lines.push(`${r.loc} ${r.acct} ${r.name}`,
@@ -1315,6 +1326,14 @@ function heldDiagnostics(dayRows) {
       `  first noticed missing: ${new Date(o.since).toISOString()}`, '');
   }
   return lines.join('\n');
+}
+
+// Nothing to show for dates that reach today or yesterday: say why, with Amazon's own "last updated" times, instead of bare zeros.
+function noActivityBannerHTML(dayRows) {
+  if (isLoading() || !haveData('day') || curRange()[1] < addDays(todayStr(), -1)) return '';
+  if (dayRows.some((r) => r.clicks || r.ordered || r.shipped || r.returned || r.earnings || r.orderedRevenue || r.bounty || r.bonus)) return '';
+  const stamps = amazonStamps();
+  return `<div class="banner plan rate" role="status"><span><b>Amazon shows no activity for these dates yet.</b> <span>Its reports can run many hours behind.</span>${stamps.length ? ` <span>${esc(`Last updated by Amazon: ${stamps.join(' · ')}`)}</span>` : ''}</span></div>`;
 }
 
 function mainHTML() {
@@ -1330,7 +1349,8 @@ function mainHTML() {
     .map(([loc, e]) => `<div class="banner">${esc(LOCALES[loc].label)}: ${esc(e.message)} <button type="button" data-open="${esc(e.url)}">Open site</button></div>`).join('');
   const planMsg = planBannerHTML();
   const problem = siteErr + (status.error ? `<div class="banner">Error: ${esc(status.error)}</div>` : (status.errors?.length ? `<div class="banner">${status.errors.length} request(s) failed: ${esc(status.errors[0])}</div>` : ''));
-  const err = planMsg + problem + (!planMsg && !problem && dayRows.length && !heldRows(dayRows).length ? rateBannerHTML() : '');
+  const quiet = problem ? '' : noActivityBannerHTML(dayRows);
+  const err = planMsg + problem + quiet + (!planMsg && !problem && !quiet && dayRows.length && !heldRows(dayRows).length ? rateBannerHTML() : '');
   if (loadingOnly) return nav + err + '<section class="panel state"><p class="muted">Loading your Amazon Associates data…</p></section>';
   const cardRows = tagAgg() || dayRows;
   return kpiHTML(cardRows) + nav + heldBannerHTML(dayRows) + err + chartHTML(cRows) + tableHTML(dayRows, cardRows);

@@ -2,6 +2,15 @@
 
 Newest first. Dates are when the change was made.
 
+## 2026-12-01 (5.2.1)
+
+- **Fix: Today / This month empty.** Dates came from this computer's clock. They now follow Amazon's calendar: each site has its own day (US Pacific, UK London, France and Germany Central Europe; the other countries' time zones are assumed, not checked). A view with several countries follows the one furthest behind. Background checks (refresh timing, missing-day guard, first days of a month, Creator Rewards month) use the same calendar rules.
+- **Fix: false "Amazon's report is missing" alerts.** Amazon can leave the newest day out of a report that starts 30 days back or more. Such a request is now cut in two: the older dates, and the last 14 days on their own (`dayChunks`). A day is reported missing only if that short request lacks it too.
+- **New message** when dates that reach today or yesterday show nothing: "Amazon shows no activity for these dates yet", with Amazon's last update times.
+- **Fix: first load stuck for ever.** No request had a time limit, and report requests go one at a time, so one unanswered request blocked the first load, "Try again" and every later load. Amazon requests now give up after 30 s; after 3 reports in a row without an answer the load stops with a message, and "Try again" goes on from what is saved. Signing in no longer waits without limit for the plan or for Chrome's push registration, progress shows from the first second, the loading screen asks again after 20 s without progress (in case Chrome stopped the worker), and an update never reloads the extension during a first load. A country site that is only slow is no longer recorded as "no account there", and Amazon's operating-agreement page is no longer read as "signed out".
+- **Loading screen counts**: each line keeps its own number ("2 stores on your main account", then "4 more stores found there"; the totals come with "Gathering your numbers").
+- Saved data from older versions is fetched again (`CACHE_VERSION` 3). New test: `node tools/test-calendar.js`.
+
 ## 2026-11-28 (5.2.0)
 
 - **5.2.0, fix: onsite store counted several times.** Amazon's Onsite store (id starting with `onamz`) has no country filter: its report is the same whatever country is asked for. The extension asked once per country, so onsite figures were added once for each selected country, in each currency. It is now read once, for its own site, and shown as "Onsite earnings". Published versions up to 5.1.3 have the bug.
